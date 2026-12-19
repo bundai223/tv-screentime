@@ -26,3 +26,20 @@ PR にロール、解決結果と注意事項、実際に起動した担当・�
 ## Issue #2 の試行
 
 この手順書を変更対象にする。Issue の3条件に対応する記述を確認し、上のロール解決、手順書から参照するファイルの存在確認、`git diff --check` を行う。その結果を添えて PR を開き、別担当が再現できるよう確認コマンドと対象 SHA を渡す。
+
+## Android のローカルビルドと CI
+
+JDK 17 と Android SDK Command-line Tools を用意する。Android Studio を使う場合は Gradle JDK に JDK 17 を選択する。シェルでは `JAVA_HOME` と `ANDROID_HOME` をインストール先へ設定し、SDK Manager で対象パッケージを入れる。
+
+```sh
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+sdkmanager --licenses
+sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0' platform-tools
+./gradlew --no-daemon assembleDebug testDebugUnitTest
+```
+
+Gradle Wrapper は Gradle 9.3.1 を取得する。AGP 9.1.1 の組み込み Kotlin を使用し、SDK は compile / target 37、最小 API は 26。Android の追加ライブラリとネイティブライブラリを使わない構成で、API 29 / armeabi-v7a を実機検証の対象とする。
+
+GitHub Actions の [Android ワークフロー](../.github/workflows/android.yml) も JDK 17、同じ SDK と Wrapper を使う。PR、main への push、手動実行が対象。出力先は APK が `app/build/outputs/apk/debug/app-debug.apk`、JVM テストレポートが `app/build/reports/tests/testDebugUnitTest/index.html`。
+
+AQUOS を ADB に接続した環境では `adb install -r app/build/outputs/apk/debug/app-debug.apk` でインストールし、TV のアプリ一覧から D-pad で開く。TV バナーとホームの表示を確認する。アプリの骨格に続く検証条件は [Gherkin 対応表](TESTING.md) に記載する。
