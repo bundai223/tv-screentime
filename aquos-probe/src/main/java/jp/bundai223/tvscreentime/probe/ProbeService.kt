@@ -24,16 +24,15 @@ import android.widget.TextView
 class ProbeService : AccessibilityService() {
     companion object {
         private var connected = false
-        private var armedUntil = 0L
+        private val trial = OverlayTrial()
         private const val TAG = "AquosProbe"
         private const val YOUTUBE = "com.google.android.youtube.tv"
-        private const val ARM_DURATION_MS = 300_000L
         private const val OVERLAY_DURATION_MS = 15_000L
 
         internal fun armOverlay(): Boolean {
             if (!connected) return false
-            armedUntil = SystemClock.elapsedRealtime() + ARM_DURATION_MS
-            Log.i(TAG, "overlay armed for ${ARM_DURATION_MS}ms")
+            trial.arm(SystemClock.elapsedRealtime(), SystemClock.uptimeMillis())
+            Log.i(TAG, "overlay armed for ${OverlayTrial.ARM_DURATION_MS}ms")
             return true
         }
     }
@@ -41,14 +40,15 @@ class ProbeService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private val windows by lazy { getSystemService(WindowManager::class.java) }
     private val power by lazy { getSystemService(PowerManager::class.java) }
-    private var lastPackage: String? = null
     private var overlay: LinearLayout? = null
     private val timeout = Runnable { hideOverlay("timeout") }
     private val screenState = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             Log.i(TAG, "screen action=${intent.action} interactive=${power.isInteractive}")
-            lastPackage = null
-            if (intent.action == Intent.ACTION_SCREEN_OFF) hideOverlay("screen-off")
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                trial.cancel()
+                hideOverlay("screen-off")
+            }
         }
     }
 
@@ -70,19 +70,17 @@ class ProbeService : AccessibilityService() {
         val interactive = power.isInteractive
         Log.i(TAG, "window package=$source interactive=$interactive eventUptimeMs=${event.eventTime}")
         if (!interactive || (source == packageName && overlay != null)) return
-        if (source == lastPackage) return
-        lastPackage = source
         if (source != YOUTUBE) {
             hideOverlay("other-window")
-        } else if (SystemClock.elapsedRealtime() < armedUntil) {
-            showOverlay()
+        } else if (overlay == null) {
+            val remainingMs = trial.consume(SystemClock.elapsedRealtime(), event.eventTime) ?: return
+            showOverlay(remainingMs)
         }
     }
 
     // The probe also runs on API 29, where WindowInsetsController is unavailable.
     @Suppress("DEPRECATION")
-    private fun showOverlay() {
-        if (overlay != null) return
+    private fun showOverlay(remainingMs: Long) {
         val panel = object : LinearLayout(this) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK) {
@@ -135,7 +133,7 @@ class ProbeService : AccessibilityService() {
         confirm.requestFocus()
         handler.postDelayed(
             timeout,
-            minOf(OVERLAY_DURATION_MS, (armedUntil - SystemClock.elapsedRealtime()).coerceAtLeast(0L)),
+            minOf(OVERLAY_DURATION_MS, remainingMs),
         )
         Log.i(TAG, "overlay shown")
     }
@@ -154,7 +152,7 @@ class ProbeService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        armedUntil = 0L
+        trial.cancel()
         hideOverlay("interrupted")
     }
 
@@ -162,7 +160,7 @@ class ProbeService : AccessibilityService() {
         if (connected) {
             unregisterReceiver(screenState)
             connected = false
-            armedUntil = 0L
+            trial.cancel()
         }
         hideOverlay("destroyed")
         Log.i(TAG, "service destroyed")

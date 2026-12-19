@@ -1,7 +1,7 @@
 <resources>
     <string name="probe_name">AQUOS 前面検知プローブ</string>
     <string name="probe_description">ウィンドウイベントの送信元と画面の状態を端末ログに記録します。</string>
-    <string name="arm">YouTube の全画面試験を5分間開始</string>
+    <string name="arm">YouTube の全画面試験を開始（1回）</string>
     <string name="armed">ホームから YouTube を開いてください</string>
     <string name="service_required">プローブのアクセシビリティサービスを有効にしてください</string>
     <string name="overlay_title">全画面試験（15秒で閉じます）</string>
