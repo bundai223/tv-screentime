@@ -10,4 +10,4 @@ Android TV 単体で動くスクリーンタイムアプリ。YouTube など対�
 
 ## ステータス
 
-設計フェーズ。実装はまだ。
+設計と受け入れシナリオ（`tests/features/`）は確定済み。Android TV アプリの骨格、JVM テストと CI、AQUOS 実機プローブ（`aquos-probe/`）を追加済みで、実装は Issue #4〜#9 で進行中。
