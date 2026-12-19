@@ -7,6 +7,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.EditText
 import android.widget.TextView
 import jp.bundai223.tvscreentime.core.LimitActivation
 import jp.bundai223.tvscreentime.core.SetupRequirement
@@ -33,8 +34,31 @@ class MainActivity : Activity() {
             text = "初回セットアップ"
             textSize = 30f
         })
+        val dailyLimit = EditText(this).apply {
+            val saved = store.get("policy.dailyLimitMinutes")?.toIntOrNull()?.takeIf { it in 1..1440 } ?: 60
+            setText(saved.toString())
+            hint = "日次上限（1〜1440分）"
+            textSize = 20f
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setSingleLine(true)
+            setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_UP && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER)) {
+                    val minutes = text.toString().toIntOrNull()
+                    if (minutes != null && minutes in 1..1440) {
+                        store.put("policy.dailyLimitMinutes", minutes.toString())
+                        store.put("setup.scheduleConfirmed", "true")
+                        error = null
+                        setText("$minutes")
+                        setSelection(text.length)
+                    } else error = "1〜1440分で入力してください"
+                    true
+                } else false
+            }
+        }
+        root.addView(dailyLimit)
         root.addView(TextView(this).apply {
-            text = "日次上限 60分　・　夜間制限 21:00〜翌07:00"
+            text = "夜間制限 21:00〜翌07:00"
             textSize = 20f
         })
         val labels = mapOf(
@@ -64,6 +88,6 @@ class MainActivity : Activity() {
         }
         root.addView(activation)
         setContentView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.getChildAt(2).requestFocus()
+        dailyLimit.requestFocus()
     }
 }
