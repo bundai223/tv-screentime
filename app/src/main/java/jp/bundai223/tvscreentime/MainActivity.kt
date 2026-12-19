@@ -2,6 +2,7 @@ package jp.bundai223.tvscreentime
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +15,7 @@ import android.widget.EditText
 import android.widget.TimePicker
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import jp.bundai223.tvscreentime.core.LimitActivation
 import jp.bundai223.tvscreentime.core.SetupRequirement
 import jp.bundai223.tvscreentime.core.SetupState
@@ -24,20 +26,30 @@ import jp.bundai223.tvscreentime.core.PasscodeAttemptLimiter
 
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
+    private var returningFromAccessibilitySettings = false
+
+    override fun onResume() {
+        super.onResume()
+        if (returningFromAccessibilitySettings) {
+            returningFromAccessibilitySettings = false
+            recreate()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = AndroidKeyValueStore(this)
         val credential = PasscodeCredential(store)
         val recoveryCode = RecoveryCodeCredential(store)
-        val setup = SetupState(
+        fun currentSetupState() = SetupState(
             credentialsReady = credential.isSet() && recoveryCode.isIssued(),
-            targetAppsReady = store.get("setup.targetAppsReady") == "true",
+            targetAppsReady = store.get("policy.targetApps").orEmpty().split(',').any { it.isNotBlank() },
             scheduleConfirmed = store.get("setup.scheduleConfirmed") == "true",
             accessibilityEnabled = android.provider.Settings.Secure.getInt(
                 contentResolver, android.provider.Settings.Secure.ACCESSIBILITY_ENABLED, 0,
             ) == 1,
         )
+        val setup = currentSetupState()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -49,7 +61,7 @@ class MainActivity : Activity() {
         })
         val limiter = PasscodeAttemptLimiter(store)
         if (!credential.isSet()) {
-            val first = passcodeInput("パスコード（4〜6桁）")
+            val first = passcodeInput("パスコード（4〜6桁）").apply { tag = "first-passcode" }
             val confirmation = passcodeInput("パスコードを再入力")
             root.addView(first)
             root.addView(confirmation)
@@ -125,6 +137,16 @@ class MainActivity : Activity() {
             setPadding(16, 14, 16, 14)
             setOnClickListener { showPasscodeReset(recoveryCode, credential, limiter) }
         })
+        var scheduleRow: TextView? = null
+        var activationSwitch: Switch? = null
+        fun markScheduleComplete() {
+            scheduleRow?.apply {
+                text = "✓ 完了　上限と夜間帯"
+                isFocusable = false
+                isFocusableInTouchMode = false
+            }
+            activationSwitch?.text = if (currentSetupState().ready) "視聴制限" else "視聴制限（未完了項目があります）"
+        }
         val dailyLimit = EditText(this).apply {
             val saved = store.get("policy.dailyLimitMinutes")?.toIntOrNull()?.takeIf { it in 1..1440 } ?: 60
             setText(saved.toString())
@@ -140,6 +162,7 @@ class MainActivity : Activity() {
                         val apply = {
                             store.put("policy.dailyLimitMinutes", minutes.toString())
                             store.put("setup.scheduleConfirmed", "true")
+                            markScheduleComplete()
                             error = null
                             setText("$minutes")
                             setSelection(text.length)
@@ -158,8 +181,8 @@ class MainActivity : Activity() {
             }
         }
         root.addView(dailyLimit)
-        val quietStart = makeTimePicker(store, credential, limiter, "policy.quietStart", 21, 0, "夜間制限 開始")
-        val quietEnd = makeTimePicker(store, credential, limiter, "policy.quietEnd", 7, 0, "夜間制限 終了（翌日）")
+        val quietStart = makeTimePicker(store, credential, limiter, "policy.quietStart", 21, 0, "夜間制限 開始", ::markScheduleComplete)
+        val quietEnd = makeTimePicker(store, credential, limiter, "policy.quietEnd", 7, 0, "夜間制限 終了（翌日）", ::markScheduleComplete)
         root.addView(quietStart)
         root.addView(quietEnd)
         val terrestrialNightOnly = Switch(this).apply {
@@ -185,6 +208,16 @@ class MainActivity : Activity() {
             }
         }
         root.addView(terrestrialNightOnly)
+        val appSelection = TextView(this).apply {
+            val count = store.get("policy.targetApps").orEmpty().split(',').count(String::isNotBlank)
+            text = "対象アプリを選択（${count}件）"
+            textSize = 22f
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setPadding(16, 14, 16, 14)
+            setOnClickListener { showAppSelector(store, credential, limiter) }
+        }
+        root.addView(appSelection)
         val labels = mapOf(
             SetupRequirement.PASSCODE_AND_RECOVERY to "パスコードと復旧コード",
             SetupRequirement.TARGET_APPS to "対象アプリ",
@@ -199,21 +232,44 @@ class MainActivity : Activity() {
                 isFocusable = !done
                 isFocusableInTouchMode = !done
                 setPadding(16, 14, 16, 14)
-                if (!done) setOnClickListener { /* 設定入力は別作業 */ }
+                if (requirement == SetupRequirement.VIEWING_SCHEDULE) scheduleRow = this
+                if (!done) setOnClickListener {
+                    when (requirement) {
+                        SetupRequirement.PASSCODE_AND_RECOVERY -> root.findViewWithTag<EditText>("first-passcode")?.requestFocus()
+                        SetupRequirement.TARGET_APPS -> showAppSelector(store, credential, limiter)
+                        SetupRequirement.VIEWING_SCHEDULE -> dailyLimit.requestFocus()
+                        SetupRequirement.ACCESSIBILITY -> runCatching {
+                            returningFromAccessibilitySettings = true
+                            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        }
+                    }
+                }
             })
         }
-        val activation = TextView(this).apply {
-            text = if (setup.ready) "制限をオンにする" else "すべての項目を完了してください"
+        val activation = Switch(this).apply {
+            text = if (setup.ready) "視聴制限" else "視聴制限（未完了項目があります）"
             textSize = 22f
-            isFocusable = setup.ready
-            isFocusableInTouchMode = setup.ready
-            setPadding(16, 18, 16, 18)
-            setOnClickListener {
-                if (credential.isSet()) authenticate(credential, limiter) {
-                    LimitActivation(store).setRequested(true, setup)
-                } else LimitActivation(store).setRequested(true, setup)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isChecked = LimitActivation(store).isRequested()
+            isEnabled = true
+            var reverting = false
+            setOnCheckedChangeListener { _, checked ->
+                if (reverting) return@setOnCheckedChangeListener
+                reverting = true
+                isChecked = !checked
+                reverting = false
+                val apply = {
+                    if (LimitActivation(store).setRequested(checked, currentSetupState())) {
+                        reverting = true
+                        isChecked = checked
+                        reverting = false
+                    }
+                }
+                if (credential.isSet()) authenticate(credential, limiter) { apply() } else apply()
             }
         }
+        activationSwitch = activation
         root.addView(activation)
         setContentView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         dailyLimit.requestFocus()
@@ -233,6 +289,56 @@ class MainActivity : Activity() {
         setSingleLine(true)
     }
 
+    @Suppress("DEPRECATION")
+    private fun showAppSelector(
+        store: AndroidKeyValueStore,
+        credential: PasscodeCredential,
+        limiter: PasscodeAttemptLimiter,
+    ) {
+        val launchIntents = listOf(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER),
+        )
+        val apps = launchIntents.flatMap { intent -> packageManager.queryIntentActivities(intent, 0) }
+            .mapNotNull { info ->
+                val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
+                packageName to info.loadLabel(packageManager).toString()
+            }
+            .filter { it.first != packageName }
+            .distinctBy { it.first }
+            .sortedBy { it.second.lowercase() }
+        if (apps.isEmpty()) {
+            AlertDialog.Builder(this).setMessage("選択できるアプリがありません").setPositiveButton("閉じる", null).show()
+            return
+        }
+        val selected = store.get("policy.targetApps").orEmpty().split(',').filter(String::isNotBlank).toMutableSet()
+        val checked = BooleanArray(apps.size) { apps[it].first in selected }
+        AlertDialog.Builder(this)
+            .setTitle("対象アプリを選択")
+            .setMultiChoiceItems(apps.map { it.second }.toTypedArray(), checked) { _, which, isChecked ->
+                if (isChecked) selected.add(apps[which].first) else selected.remove(apps[which].first)
+            }
+            .setPositiveButton("保存", null)
+            .setNegativeButton("キャンセル", null)
+            .create().also { dialog ->
+                dialog.setOnShowListener {
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        if (selected.isEmpty()) {
+                            Toast.makeText(this, "1つ以上のアプリを選んでください", Toast.LENGTH_SHORT).show()
+                            return@setOnClickListener
+                        }
+                        val apply = {
+                            store.put("policy.targetApps", selected.sorted().joinToString(","))
+                            store.put("setup.targetAppsReady", "true")
+                            dialog.dismiss()
+                            recreate()
+                        }
+                        if (credential.isSet()) authenticate(credential, limiter) { apply() } else apply()
+                    }
+                }
+            }.show()
+    }
+
     private fun makeTimePicker(
         store: AndroidKeyValueStore,
         credential: PasscodeCredential,
@@ -241,6 +347,7 @@ class MainActivity : Activity() {
         defaultHour: Int,
         defaultMinute: Int,
         label: String,
+        onSaved: () -> Unit,
     ): LinearLayout {
         val saved = store.get(key)?.split(":")?.mapNotNull(String::toIntOrNull)
             ?.takeIf { it.size == 2 && it[0] in 0..23 && it[1] in 0..59 }
@@ -261,6 +368,7 @@ class MainActivity : Activity() {
                     val apply = {
                         store.put(key, "%02d:%02d".format(h, m))
                         store.put("setup.scheduleConfirmed", "true")
+                        onSaved()
                         reverting = true
                         hour = h
                         minute = m
