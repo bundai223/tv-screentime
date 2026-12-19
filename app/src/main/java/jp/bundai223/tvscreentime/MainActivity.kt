@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.EditText
+import android.widget.TimePicker
 import android.widget.TextView
 import jp.bundai223.tvscreentime.core.LimitActivation
 import jp.bundai223.tvscreentime.core.SetupRequirement
@@ -57,10 +58,10 @@ class MainActivity : Activity() {
             }
         }
         root.addView(dailyLimit)
-        root.addView(TextView(this).apply {
-            text = "夜間制限 21:00〜翌07:00"
-            textSize = 20f
-        })
+        val quietStart = makeTimePicker(store, "policy.quietStart", 21, 0, "夜間制限 開始")
+        val quietEnd = makeTimePicker(store, "policy.quietEnd", 7, 0, "夜間制限 終了（翌日）")
+        root.addView(quietStart)
+        root.addView(quietEnd)
         val labels = mapOf(
             SetupRequirement.PASSCODE_AND_RECOVERY to "パスコードと復旧コード",
             SetupRequirement.TARGET_APPS to "対象アプリ",
@@ -89,5 +90,30 @@ class MainActivity : Activity() {
         root.addView(activation)
         setContentView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         dailyLimit.requestFocus()
+    }
+
+    private fun makeTimePicker(
+        store: AndroidKeyValueStore,
+        key: String,
+        defaultHour: Int,
+        defaultMinute: Int,
+        label: String,
+    ): LinearLayout {
+        val saved = store.get(key)?.split(":")?.mapNotNull(String::toIntOrNull)
+            ?.takeIf { it.size == 2 && it[0] in 0..23 && it[1] in 0..59 }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(this@MainActivity).apply { text = label; textSize = 20f })
+            addView(TimePicker(this@MainActivity).apply {
+                setIs24HourView(true)
+                hour = saved?.get(0) ?: defaultHour
+                minute = saved?.get(1) ?: defaultMinute
+                setOnTimeChangedListener { _, h, m ->
+                    store.put(key, "%02d:%02d".format(h, m))
+                    store.put("setup.scheduleConfirmed", "true")
+                }
+            })
+        }
     }
 }
