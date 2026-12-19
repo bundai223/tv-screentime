@@ -64,6 +64,22 @@ class MainActivity : Activity() {
             textSize = 30f
         })
         val limiter = PasscodeAttemptLimiter(store)
+        fun displayRecoveryCode(code: String) {
+            showRecoveryCode(code) {
+                recoveryCode.confirmDisplayed()
+                recreate()
+            }
+        }
+        fun requestRecoveryCode() {
+            val pending = recoveryCode.pendingCode()
+            if (pending != null) {
+                displayRecoveryCode(pending)
+            } else if (!recoveryCode.isIssued()) {
+                authenticate(credential, limiter) {
+                    recoveryCode.issue()?.let(::displayRecoveryCode)
+                }
+            }
+        }
         if (!credential.isSet()) {
             val first = passcodeInput("パスコード（4〜6桁）").apply { tag = "first-passcode" }
             val confirmation = passcodeInput("パスコードを再入力").apply { tag = "confirm-passcode" }
@@ -85,12 +101,7 @@ class MainActivity : Activity() {
                             first.visibility = View.GONE
                             confirmation.visibility = View.GONE
                             visibility = View.GONE
-                            recoveryCode.issue()?.let { generated ->
-                                showRecoveryCode(generated) {
-                                    recoveryCode.confirmDisplayed()
-                                    recreate()
-                                }
-                            }
+                            recoveryCode.issue()?.let(::displayRecoveryCode)
                         }
                     }
                 }
@@ -113,25 +124,7 @@ class MainActivity : Activity() {
             isFocusable = true
             isFocusableInTouchMode = true
             setPadding(16, 14, 16, 14)
-            setOnClickListener {
-                val pending = recoveryCode.pendingCode()
-                if (pending != null) {
-                    showRecoveryCode(pending) {
-                        recoveryCode.confirmDisplayed()
-                        recreate()
-                    }
-                } else if (!recoveryCode.isIssued()) {
-                    authenticate(credential, limiter) {
-                        recoveryCode.issue()?.let { generated ->
-                            text = "復旧コードは発行済み"
-                            showRecoveryCode(generated) {
-                                recoveryCode.confirmDisplayed()
-                                recreate()
-                            }
-                        }
-                    }
-                }
-            }
+            setOnClickListener { requestRecoveryCode() }
         })
         root.addView(TextView(this).apply {
             text = "復旧コードでパスコードを再設定"
@@ -247,7 +240,13 @@ class MainActivity : Activity() {
                 if (requirement == SetupRequirement.VIEWING_SCHEDULE) scheduleRow = this
                 if (!done) setOnClickListener {
                     when (requirement) {
-                        SetupRequirement.PASSCODE_AND_RECOVERY -> root.findViewWithTag<EditText>("first-passcode")?.requestFocus()
+                        SetupRequirement.PASSCODE_AND_RECOVERY -> {
+                            if (credential.isSet()) {
+                                requestRecoveryCode()
+                            } else {
+                                root.findViewWithTag<EditText>("first-passcode")?.requestFocus()
+                            }
+                        }
                         SetupRequirement.TARGET_APPS -> showAppSelector(store, credential, limiter)
                         SetupRequirement.VIEWING_SCHEDULE -> dailyLimit.requestFocus()
                         SetupRequirement.ACCESSIBILITY -> runCatching {
@@ -291,12 +290,7 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { isFillViewport = true; addView(root) },
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         dailyLimit.requestFocus()
-        recoveryCode.pendingCode()?.let { pending ->
-            showRecoveryCode(pending) {
-                recoveryCode.confirmDisplayed()
-                recreate()
-            }
-        }
+        recoveryCode.pendingCode()?.let(::displayRecoveryCode)
     }
 
     private fun passcodeInput(label: String) = EditText(this).apply {
@@ -336,6 +330,7 @@ class MainActivity : Activity() {
                     setPadding(24, 18, 24, 18)
                     setOnClickListener {
                         val field = activeInput ?: return@setOnClickListener
+                        if (!field.isEnabled) return@setOnClickListener
                         val start = field.selectionStart.coerceAtLeast(0)
                         val end = field.selectionEnd.coerceAtLeast(start)
                         val old = field.text.toString()
