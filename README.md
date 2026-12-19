@@ -6,6 +6,8 @@ Android TV 単体で動くスクリーンタイムアプリ。YouTube など対�
 - サーバー不要、単体アプリで完結
 - 設計: [docs/DESIGN.md](docs/DESIGN.md)
 
+開発の進め方は [Orca と pstack の手順](docs/DEVELOPMENT.md) を参照。
+
 ## ステータス
 
 設計フェーズ。実装はまだ。
