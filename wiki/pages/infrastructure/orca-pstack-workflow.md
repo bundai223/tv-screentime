@@ -8,6 +8,7 @@ status: active
 sources:
   - raw/issues/2026-12-19_2/workflow-trial.md
   - raw/issues/2026-12-19_3/android-bootstrap.md
+  - raw/issues/2026-12-19_3/pr-12-review.md
 ---
 
 [開発手順](../../../docs/DEVELOPMENT.md) に、Issue の仕様確認から監督者のマージ判断までを記載している。
@@ -17,3 +18,5 @@ sources:
 - 検証・レビュー結果は対象の PR head SHA と一緒に記録する。head が更新されたら、マージ判断の前に新しい SHA で確認する。
 
 - PR #11 では Codex CLI の feature/routine と trail reviewer を別セッションで起動し、最小タスクが終了コード 0 で完了した。Issue #3 の初回 Orca 起動 receipt には `gpt-6-luna` / `medium` が記録された。途中停止があり、前担当の実行モデルと完遂は確認できなかった。起動設定、実行時観測、完了結果は個別に記録する。
+
+- PR #12 の Android CI では、SHA-256 形式に対応する checkout v6 を使い、PR イベントから head SHA を指定する。Actions の実行ログで checkout 後のコミット ID とビルド結果を確認する。

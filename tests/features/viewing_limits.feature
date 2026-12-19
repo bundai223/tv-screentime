@@ -5,6 +5,7 @@ Feature: 日次上限と夜間制限
     And 日次上限が60分で、夜間制限は21:00から翌07:00まで
     And YouTubeと動画アプリBが対象に選ばれている
 
+  @device
   Scenario: 2アプリで共通の日次上限を使う
     Given 15:00までにYouTubeを35分使用した
     When 動画アプリBを25分使用する
