@@ -43,4 +43,43 @@ class SetupStateTest {
         assertTrue(activation.setRequested(false, missing))
         assertFalse(LimitActivation(store).isEffective(ready))
     }
+
+    @Test
+    fun passcodeCanBeVerifiedAfterReloadAndRejectsMismatch() {
+        val credential = PasscodeCredential(store)
+        assertTrue(credential.set("1234"))
+        assertTrue(PasscodeCredential(store).verify("1234"))
+        assertFalse(PasscodeCredential(store).verify("9999"))
+        assertFalse(PasscodeCredential(store).verify("12"))
+    }
+
+    @Test
+    fun fifthFailureLocksForOneMinuteAndExpiresAtBoundary() {
+        var now = 1_000L
+        val limiter = PasscodeAttemptLimiter(store) { now }
+        limiter.recordSuccess()
+        repeat(4) {
+            assertEquals(0L, limiter.recordFailure())
+        }
+        assertEquals(60_000L, limiter.recordFailure())
+        assertEquals(60_000L, PasscodeAttemptLimiter(store) { now }.remainingMillis())
+        now += 59_999L
+        assertEquals(1L, limiter.remainingMillis())
+        now += 1L
+        assertEquals(0L, limiter.remainingMillis())
+        assertEquals(0L, limiter.recordFailure())
+    }
+
+    @Test
+    fun successfulAuthenticationResetsConsecutiveFailuresAndLock() {
+        var now = 5_000L
+        val limiter = PasscodeAttemptLimiter(store) { now }
+        limiter.recordSuccess()
+        repeat(4) { limiter.recordFailure() }
+        limiter.recordSuccess()
+        repeat(4) { assertEquals(0L, limiter.recordFailure()) }
+        assertEquals(60_000L, limiter.recordFailure())
+        now += 60_000L
+        assertEquals(0L, limiter.remainingMillis())
+    }
 }

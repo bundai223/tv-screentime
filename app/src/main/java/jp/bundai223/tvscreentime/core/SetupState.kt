@@ -4,6 +4,8 @@ import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 import java.util.Base64
+import java.security.MessageDigest
+import java.time.Instant
 
 class PasscodeCredential(private val store: KeyValueStore) {
     fun isSet(): Boolean = store.get(SALT_KEY) != null && store.get(HASH_KEY) != null
@@ -17,6 +19,13 @@ class PasscodeCredential(private val store: KeyValueStore) {
         return true
     }
 
+    fun verify(passcode: String): Boolean {
+        if (!passcode.matches(Regex("[0-9]{4,6}"))) return false
+        val salt = store.get(SALT_KEY)?.decodeBase64() ?: return false
+        val expected = store.get(HASH_KEY)?.decodeBase64() ?: return false
+        return MessageDigest.isEqual(expected, derive(passcode, salt))
+    }
+
     private fun derive(passcode: String, salt: ByteArray): ByteArray {
         val spec = PBEKeySpec(passcode.toCharArray(), salt, 120_000, 256)
         return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
@@ -25,6 +34,56 @@ class PasscodeCredential(private val store: KeyValueStore) {
     private companion object {
         const val SALT_KEY = "credentials.passcodeSalt"
         const val HASH_KEY = "credentials.passcodeHash"
+    }
+
+    private fun String.decodeBase64(): ByteArray? = try {
+        Base64.getDecoder().decode(this)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+/** Persists consecutive failures and the one-minute lock across activity restarts. */
+class PasscodeAttemptLimiter(
+    private val store: KeyValueStore,
+    private val nowMillis: () -> Long = { Instant.now().toEpochMilli() },
+) {
+    fun remainingMillis(): Long {
+        val lockUntil = store.get(LOCK_UNTIL_KEY)?.toLongOrNull() ?: 0L
+        if (lockUntil == 0L) return 0L
+        val remaining = lockUntil - nowMillis()
+        if (remaining <= 0L) {
+            store.put(LOCK_UNTIL_KEY, "0")
+            store.put(FAILURES_KEY, "0")
+            return 0L
+        }
+        return remaining
+    }
+
+    fun recordFailure(): Long {
+        if (remainingMillis() > 0L) return remainingMillis()
+        val failures = (store.get(FAILURES_KEY)?.toIntOrNull() ?: 0) + 1
+        return if (failures >= MAX_FAILURES) {
+            store.put(FAILURES_KEY, "0")
+            val until = nowMillis() + LOCK_MILLIS
+            store.put(LOCK_UNTIL_KEY, until.toString())
+            LOCK_MILLIS
+        } else {
+            store.put(FAILURES_KEY, failures.toString())
+            0L
+        }
+    }
+
+    fun recordSuccess() {
+        store.put(FAILURES_KEY, "0")
+        store.put(LOCK_UNTIL_KEY, "0")
+    }
+
+    private companion object {
+        const val FAILURES_KEY = "credentials.passcodeFailures"
+        const val LOCK_UNTIL_KEY = "credentials.passcodeLockUntil"
+        const val MAX_FAILURES = 5
+        const val LOCK_MILLIS = 60_000L
     }
 }
 
