@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.EditText
 import android.widget.TimePicker
+import android.widget.Switch
 import android.widget.TextView
 import jp.bundai223.tvscreentime.core.LimitActivation
 import jp.bundai223.tvscreentime.core.SetupRequirement
@@ -62,6 +63,17 @@ class MainActivity : Activity() {
         val quietEnd = makeTimePicker(store, "policy.quietEnd", 7, 0, "夜間制限 終了（翌日）")
         root.addView(quietStart)
         root.addView(quietEnd)
+        val terrestrialNightOnly = Switch(this).apply {
+            text = "地上波にも夜間制限を適用（日次上限の対象外）"
+            textSize = 20f
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isChecked = store.get("policy.terrestrialNightOnly") == "true"
+            setOnCheckedChangeListener { _, checked ->
+                store.put("policy.terrestrialNightOnly", checked.toString())
+            }
+        }
+        root.addView(terrestrialNightOnly)
         val labels = mapOf(
             SetupRequirement.PASSCODE_AND_RECOVERY to "パスコードと復旧コード",
             SetupRequirement.TARGET_APPS to "対象アプリ",
