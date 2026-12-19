@@ -22,4 +22,4 @@
 | [reviews](pages/reviews/index.md) | レビューで確認した論点と判断理由 | 0 |
 | [concepts](pages/concepts/index.md) | 日次上限、夜間帯、一時解除などの用語や考え方 | 0 |
 | [entities](pages/entities/index.md) | 対象端末や関連コンポーネントの識別情報 | 0 |
-| [device-validation](pages/device-validation/index.md) | AQUOS 実機の再現条件、観測結果、端末固有の制約 | 0 |
+| [device-validation](pages/device-validation/index.md) | AQUOS 実機の再現条件、観測結果、端末固有の制約 | 1 |

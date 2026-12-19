@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "tv-screentime"
 include(":app")
+include(":aquos-probe")
