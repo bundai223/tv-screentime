@@ -1,0 +1,100 @@
+package jp.bundai223.tvscreentime.core
+
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import org.junit.Assert.*
+import org.junit.Test
+
+class ViewingRulesTest {
+    private val zone = ZoneId.of("Asia/Tokyo")
+    private val policy = ViewingPolicy(Duration.ofMinutes(60), LocalTime.of(21, 0), LocalTime.of(7, 0), zone)
+    private fun state(pkg: String = "youtube", enabled: Boolean = true, override: Instant? = null) = ViewingState(pkg, setOf("youtube", "appB"), "tv", true, false, enabled, override)
+
+    @Test fun commonDailyLimitAppliesToBothAppsAndReleasesAfterQuietHoursAtMidnight() {
+        val now = Instant.parse("2026-12-19T10:00:00Z") // 19:00 JST
+        val decision = ViewingRules.decision(now, policy, state("appB"), Duration.ofMinutes(60))
+        assertEquals(setOf(BlockReason.DAILY_LIMIT), decision.reasons)
+        assertEquals(Instant.parse("2026-12-19T22:00:00Z"), decision.releaseAt)
+    }
+    @Test fun quietHoursCrossMidnightAndEndAtSeven() {
+        val now = Instant.parse("2026-12-19T13:00:00Z")
+        val decision = ViewingRules.decision(now, policy, state(), Duration.ZERO)
+        assertEquals(setOf(BlockReason.QUIET_HOURS), decision.reasons)
+        assertEquals(Instant.parse("2026-12-19T22:00:00Z"), decision.releaseAt)
+    }
+    @Test fun dailyAndNightReasonsOverlapAndWaitUntilNightEnds() {
+        val now = Instant.parse("2026-12-19T13:00:00Z")
+        val d = ViewingRules.decision(now, policy, state(), Duration.ofMinutes(60))
+        assertEquals(setOf(BlockReason.DAILY_LIMIT, BlockReason.QUIET_HOURS), d.reasons)
+        assertEquals(Instant.parse("2026-12-19T22:00:00Z"), d.releaseAt)
+    }
+    @Test fun terrestrialIgnoresDailyLimitAndUsesOptionalNightRule() {
+        val night = Instant.parse("2026-12-19T13:00:00Z")
+        assertTrue(ViewingRules.decision(night, policy, state("tv"), Duration.ofHours(2)).reasons.isEmpty())
+        val p = policy.copy(terrestrialNightOnly = true)
+        assertEquals(setOf(BlockReason.QUIET_HOURS), ViewingRules.decision(night, p, state("tv"), Duration.ofHours(2)).reasons)
+    }
+    @Test fun countingUsesForegroundScreenAndBlockOnly() {
+        assertTrue(ViewingRules.shouldCount(state()))
+        assertFalse(ViewingRules.shouldCount(state().copy(screenOn = false)))
+        assertFalse(ViewingRules.shouldCount(state().copy(blocked = true)))
+        assertTrue(ViewingRules.shouldCount(state().copy(limitsEnabled = false)))
+        assertFalse(ViewingRules.shouldCount(state("tv").copy(dailyEligiblePackages = setOf("tv"))))
+    }
+    @Test fun ledgerSplitsAtMidnightAndKeepsPriorTotals() {
+        val ledger = UsageLedger(zone, mapOf(LocalDate.of(2026, 12, 19) to Duration.ofMinutes(20)))
+        ledger.add(Instant.parse("2026-12-19T14:58:00Z"), Instant.parse("2026-12-19T15:03:00Z"))
+        assertEquals(Duration.ofMinutes(22), ledger.total(LocalDate.of(2026, 12, 19)))
+        assertEquals(Duration.ofMinutes(3), ledger.total(LocalDate.of(2026, 12, 20)))
+    }
+    @Test fun temporaryOverrideExpiresAndDoesNotExtendAcrossRestart() {
+        val now = Instant.parse("2026-12-19T13:00:00Z")
+        val until = now.plus(Duration.ofMinutes(15))
+        assertTrue(ViewingRules.decision(now, policy, state(override = until), Duration.ofHours(1)).reasons.isEmpty())
+        assertEquals(setOf(BlockReason.DAILY_LIMIT, BlockReason.QUIET_HOURS), ViewingRules.decision(until, policy, state(override = until), Duration.ofHours(1)).reasons)
+    }
+    @Test fun ledgerCombinesAppsAndPreservesTotalsAfterRemovingAnApp() {
+        val ledger = UsageLedger(zone)
+        val start = Instant.parse("2026-12-19T06:00:00Z")
+        val date = start.atZone(zone).toLocalDate()
+        var time = start
+        fun observe(state: ViewingState, minutes: Long) {
+            val end = time.plus(Duration.ofMinutes(minutes))
+            if (ViewingRules.shouldCount(state)) ledger.add(time, end)
+            time = end
+        }
+
+        observe(state(override = start.plusSeconds(3600)), 35)
+        observe(state("appB"), 25)
+        observe(state().copy(dailyEligiblePackages = setOf("appB")), 3)
+        assertEquals(Duration.ofHours(1), ledger.total(date))
+    }
+
+    @Test fun atMidnightOnlyTheQuietReasonRemains() {
+        val midnight = Instant.parse("2026-12-19T15:00:00Z")
+        val decision = ViewingRules.decision(midnight, policy, state(), Duration.ZERO)
+        assertEquals(setOf(BlockReason.QUIET_HOURS), decision.reasons)
+        assertEquals(Instant.parse("2026-12-19T22:00:00Z"), decision.releaseAt)
+    }
+
+    @Test fun warnsAtFiveMinutesOncePerLocalDate() {
+        val now = Instant.parse("2026-12-19T06:00:00Z")
+        val date = LocalDate.of(2026, 12, 19)
+        assertNull(ViewingRules.warningDate(now, policy, state(), Duration.ofMinutes(54), null))
+        assertEquals(date, ViewingRules.warningDate(now, policy, state(), Duration.ofMinutes(55), null))
+        assertNull(ViewingRules.warningDate(now, policy, state(), Duration.ofMinutes(56), date))
+        assertEquals(date.plusDays(1), ViewingRules.warningDate(
+            now.plus(Duration.ofDays(1)), policy, state(), Duration.ofMinutes(55), date,
+        ))
+    }
+
+    @Test fun ignoresUntargetedAppsAtNight() {
+        val now = Instant.parse("2026-12-19T12:00:00Z")
+        assertTrue(ViewingRules.decision(now, policy, state("home"), Duration.ofHours(2)).reasons.isEmpty())
+        assertEquals(setOf(BlockReason.QUIET_HOURS), ViewingRules.decision(now, policy, state(), Duration.ZERO).reasons)
+        assertTrue(ViewingRules.decision(now.plus(Duration.ofHours(10)), policy, state(), Duration.ZERO).reasons.isEmpty())
+    }
+}
