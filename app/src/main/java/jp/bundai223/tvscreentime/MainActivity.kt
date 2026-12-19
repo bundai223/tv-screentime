@@ -18,6 +18,7 @@ import jp.bundai223.tvscreentime.core.LimitActivation
 import jp.bundai223.tvscreentime.core.SetupRequirement
 import jp.bundai223.tvscreentime.core.SetupState
 import jp.bundai223.tvscreentime.core.PasscodeCredential
+import jp.bundai223.tvscreentime.core.RecoveryCodeCredential
 import android.text.InputType
 import jp.bundai223.tvscreentime.core.PasscodeAttemptLimiter
 
@@ -27,8 +28,10 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = AndroidKeyValueStore(this)
+        val credential = PasscodeCredential(store)
+        val recoveryCode = RecoveryCodeCredential(store)
         val setup = SetupState(
-            credentialsReady = PasscodeCredential(store).isSet(),
+            credentialsReady = credential.isSet() && recoveryCode.isIssued(),
             targetAppsReady = store.get("setup.targetAppsReady") == "true",
             scheduleConfirmed = store.get("setup.scheduleConfirmed") == "true",
             accessibilityEnabled = android.provider.Settings.Secure.getInt(
@@ -44,7 +47,6 @@ class MainActivity : Activity() {
             text = "初回セットアップ"
             textSize = 30f
         })
-        val credential = PasscodeCredential(store)
         val limiter = PasscodeAttemptLimiter(store)
         if (!credential.isSet()) {
             val first = passcodeInput("パスコード（4〜6桁）")
@@ -67,7 +69,12 @@ class MainActivity : Activity() {
                             first.visibility = View.GONE
                             confirmation.visibility = View.GONE
                             visibility = View.GONE
-                            root.findViewWithTag<TextView>("credential-status")?.text = "✓ 完了　パスコード"
+                            recoveryCode.issue()?.let { generated ->
+                                showRecoveryCode(generated) {
+                                    recoveryCode.confirmDisplayed()
+                                    recreate()
+                                }
+                            }
                         }
                     }
                 }
@@ -75,15 +82,49 @@ class MainActivity : Activity() {
             root.addView(savePasscode)
             root.addView(TextView(this).apply {
                 tag = "credential-status"
-                text = "○ 未完了　パスコード"
+                text = "○ 未完了　パスコードと復旧コード"
                 textSize = 22f
             })
         } else {
             root.addView(TextView(this).apply {
-                text = "✓ 完了　パスコード"
+                text = if (recoveryCode.isIssued()) "✓ 完了　パスコードと復旧コード" else "○ 未完了　復旧コード"
                 textSize = 22f
             })
         }
+        root.addView(TextView(this).apply {
+            text = if (recoveryCode.isIssued()) "復旧コードは発行済み" else "復旧コードを発行"
+            textSize = 20f
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setPadding(16, 14, 16, 14)
+            setOnClickListener {
+                val pending = recoveryCode.pendingCode()
+                if (pending != null) {
+                    showRecoveryCode(pending) {
+                        recoveryCode.confirmDisplayed()
+                        recreate()
+                    }
+                } else if (!recoveryCode.isIssued()) {
+                    authenticate(credential, limiter) {
+                        recoveryCode.issue()?.let { generated ->
+                            text = "復旧コードは発行済み"
+                            showRecoveryCode(generated) {
+                                recoveryCode.confirmDisplayed()
+                                recreate()
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        root.addView(TextView(this).apply {
+            text = "復旧コードでパスコードを再設定"
+            textSize = 20f
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setPadding(16, 14, 16, 14)
+            setOnClickListener { showPasscodeReset(recoveryCode, credential, limiter) }
+        })
         val dailyLimit = EditText(this).apply {
             val saved = store.get("policy.dailyLimitMinutes")?.toIntOrNull()?.takeIf { it in 1..1440 } ?: 60
             setText(saved.toString())
@@ -176,6 +217,12 @@ class MainActivity : Activity() {
         root.addView(activation)
         setContentView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         dailyLimit.requestFocus()
+        recoveryCode.pendingCode()?.let { pending ->
+            showRecoveryCode(pending) {
+                recoveryCode.confirmDisplayed()
+                recreate()
+            }
+        }
     }
 
     private fun passcodeInput(label: String) = EditText(this).apply {
@@ -293,6 +340,86 @@ class MainActivity : Activity() {
         }
         dialog.setOnDismissListener { handler.removeCallbacksAndMessages(null) }
         dialog.setOnCancelListener { onCancelled() }
+        dialog.show()
+    }
+
+    private fun showRecoveryCode(code: String, onAcknowledged: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle("復旧コードを保存してください")
+            .setMessage("このコードはこの画面を閉じると再表示できません。安全な場所に保存してください。\n\n$code")
+            .setCancelable(false)
+            .setPositiveButton("保存しました") { _, _ -> onAcknowledged() }
+            .show()
+    }
+
+    private fun showPasscodeReset(
+        recoveryCode: RecoveryCodeCredential,
+        credential: PasscodeCredential,
+        limiter: PasscodeAttemptLimiter,
+    ) {
+        val recoveryInput = passcodeInput("復旧コード（12桁）")
+        recoveryInput.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        val newPasscode = passcodeInput("新しいパスコード（4〜6桁）")
+        val confirmation = passcodeInput("新しいパスコードを再入力")
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 8, 32, 0)
+            addView(recoveryInput)
+            addView(newPasscode)
+            addView(confirmation)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("復旧コードで再設定")
+            .setMessage("復旧コードを入力してください")
+            .setView(content)
+            .setPositiveButton("再設定", null)
+            .setNegativeButton("キャンセル", null)
+            .create()
+        dialog.setOnShowListener {
+            val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val message = dialog.findViewById<TextView>(android.R.id.message)
+            val tick = object : Runnable {
+                override fun run() {
+                    val remaining = limiter.remainingMillis()
+                    recoveryInput.isEnabled = remaining <= 0L
+                    newPasscode.isEnabled = remaining <= 0L
+                    confirmation.isEnabled = remaining <= 0L
+                    button.isEnabled = remaining <= 0L
+                    message?.text = if (remaining > 0L) {
+                        "入力停止中です。再入力まで ${((remaining + 999) / 1000)} 秒"
+                    } else "復旧コードを入力してください"
+                    if (remaining > 0L && dialog.isShowing) handler.postDelayed(this, 250L)
+                }
+            }
+            button.setOnClickListener {
+                if (limiter.remainingMillis() > 0L) {
+                    tick.run()
+                } else if (!newPasscode.text.toString().matches(Regex("[0-9]{4,6}"))) {
+                    newPasscode.error = "4〜6桁の数字を入力してください"
+                } else if (newPasscode.text.toString() != confirmation.text.toString()) {
+                    confirmation.error = "入力が一致しません"
+                } else if (recoveryCode.resetPasscode(recoveryInput.text.toString(), newPasscode.text.toString())) {
+                    limiter.recordSuccess()
+                    handler.removeCallbacks(tick)
+                    dialog.dismiss()
+                    AlertDialog.Builder(this)
+                        .setMessage("パスコードを再設定しました。設定と視聴時間は保持されています。")
+                        .setPositiveButton("OK", null)
+                        .show()
+                } else {
+                    recoveryInput.text?.clear()
+                    val remaining = limiter.recordFailure()
+                    if (remaining > 0L) tick.run() else {
+                        message?.text = "復旧コードが違います。もう一度入力してください"
+                        recoveryInput.error = "不一致"
+                        recoveryInput.requestFocus()
+                    }
+                }
+            }
+            tick.run()
+            recoveryInput.requestFocus()
+        }
+        dialog.setOnDismissListener { handler.removeCallbacksAndMessages(null) }
         dialog.show()
     }
 }

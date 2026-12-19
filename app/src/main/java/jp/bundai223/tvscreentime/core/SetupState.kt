@@ -43,6 +43,63 @@ class PasscodeCredential(private val store: KeyValueStore) {
     }
 }
 
+/** Issues one recovery code, reveals it once, and keeps only its salted hash afterward. */
+class RecoveryCodeCredential(private val store: KeyValueStore) {
+    fun isIssued(): Boolean = store.get(SALT_KEY) != null && store.get(HASH_KEY) != null
+
+    /** Creates a 12-digit code, or returns its pending first display after an interrupted setup. */
+    fun issue(): String? {
+        pendingCode()?.let { return it }
+        if (isIssued()) return null
+        val code = buildString(RECOVERY_CODE_LENGTH) {
+            repeat(RECOVERY_CODE_LENGTH) { append(SecureRandom().nextInt(10)) }
+        }
+        val salt = ByteArray(16).also(SecureRandom()::nextBytes)
+        store.put(SALT_KEY, Base64.getEncoder().encodeToString(salt))
+        store.put(HASH_KEY, Base64.getEncoder().encodeToString(derive(code, salt)))
+        store.put(PENDING_KEY, code)
+        return code
+    }
+
+    fun pendingCode(): String? = store.get(PENDING_KEY)?.takeIf { it.matches(Regex("[0-9]{12}")) }
+
+    /** Call only after the user confirms they saved the displayed code. */
+    fun confirmDisplayed() {
+        store.put(PENDING_KEY, "")
+    }
+
+    fun verify(code: String): Boolean {
+        if (!code.matches(Regex("[0-9]{12}"))) return false
+        val salt = store.get(SALT_KEY)?.decodeBase64() ?: return false
+        val expected = store.get(HASH_KEY)?.decodeBase64() ?: return false
+        return MessageDigest.isEqual(expected, derive(code, salt))
+    }
+
+    /** Changes only the passcode credential; settings and usage values stay untouched. */
+    fun resetPasscode(recoveryCode: String, newPasscode: String): Boolean {
+        if (!verify(recoveryCode)) return false
+        return PasscodeCredential(store).set(newPasscode)
+    }
+
+    private fun derive(value: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(value.toCharArray(), salt, 120_000, 256)
+        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    }
+
+    private fun String.decodeBase64(): ByteArray? = try {
+        Base64.getDecoder().decode(this)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private companion object {
+        const val RECOVERY_CODE_LENGTH = 12
+        const val SALT_KEY = "credentials.recoverySalt"
+        const val HASH_KEY = "credentials.recoveryHash"
+        const val PENDING_KEY = "credentials.recoveryPendingDisplay"
+    }
+}
+
 /** Persists consecutive failures and the one-minute lock across activity restarts. */
 class PasscodeAttemptLimiter(
     private val store: KeyValueStore,

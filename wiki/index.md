@@ -16,7 +16,7 @@
 | --- | --- | ---: |
 | [user-experiences](pages/user-experiences/index.md) | リモコン操作や制限表示の使い勝手 | 0 |
 | [architecture](pages/architecture/index.md) | 監視サービス、ルール判定、永続化の設計判断 | 2 |
-| [security](pages/security/index.md) | パスコードや復旧コードの扱い、権限、プライバシー | 0 |
+| [security](pages/security/index.md) | パスコードや復旧コードの扱い、権限、プライバシー | 1 |
 | [infrastructure](pages/infrastructure/index.md) | ビルド環境、依存関係、配布手順 | 1 |
 | [templates](pages/templates/index.md) | Item、検証ログ、レビューで再利用する書式 | 0 |
 | [reviews](pages/reviews/index.md) | レビューで確認した論点と判断理由 | 0 |

@@ -82,4 +82,56 @@ class SetupStateTest {
         now += 60_000L
         assertEquals(0L, limiter.remainingMillis())
     }
+
+    @Test
+    fun recoveryCodeResetsPasscodeAndPreservesSettingsAndViewingTime() {
+        val credential = PasscodeCredential(store)
+        assertTrue(credential.set("1234"))
+        val recovery = RecoveryCodeCredential(store)
+        val code = recovery.issue()!!
+        store.put("setup.targetApps", "youtube,netflix")
+        store.put("policy.dailyLimitMinutes", "60")
+        store.put("policy.quietStart", "21:00")
+        store.put("usage.2026-12-20.seconds", "1200")
+        val unchanged = mapOf(
+            "setup.targetApps" to "youtube,netflix",
+            "policy.dailyLimitMinutes" to "60",
+            "policy.quietStart" to "21:00",
+            "usage.2026-12-20.seconds" to "1200",
+        )
+
+        assertTrue(recovery.resetPasscode(code, "5678"))
+        assertFalse(PasscodeCredential(store).verify("1234"))
+        assertTrue(PasscodeCredential(store).verify("5678"))
+        unchanged.forEach { (key, value) -> assertEquals(value, store.get(key)) }
+    }
+
+    @Test
+    fun failedRecoveryDoesNotChangePasscodeSettingsOrViewingTime() {
+        val credential = PasscodeCredential(store)
+        assertTrue(credential.set("1234"))
+        val recovery = RecoveryCodeCredential(store)
+        val code = recovery.issue()!!
+        store.put("policy.dailyLimitMinutes", "90")
+        store.put("usage.2026-12-20.seconds", "1200")
+
+        assertFalse(recovery.resetPasscode("000000000000", "5678"))
+        assertFalse(recovery.resetPasscode(code, "12"))
+        assertTrue(PasscodeCredential(store).verify("1234"))
+        assertFalse(PasscodeCredential(store).verify("5678"))
+        assertEquals("90", store.get("policy.dailyLimitMinutes"))
+        assertEquals("1200", store.get("usage.2026-12-20.seconds"))
+    }
+
+    @Test
+    fun recoveryCodeIsShownOnceAndPendingDisplaySurvivesInterruption() {
+        val recovery = RecoveryCodeCredential(store)
+        val issued = recovery.issue()!!
+        assertEquals(issued, RecoveryCodeCredential(store).pendingCode())
+        assertEquals(issued, RecoveryCodeCredential(store).issue())
+        recovery.confirmDisplayed()
+        assertEquals(null, RecoveryCodeCredential(store).pendingCode())
+        assertEquals(null, RecoveryCodeCredential(store).issue())
+        assertTrue(recovery.verify(issued))
+    }
 }
