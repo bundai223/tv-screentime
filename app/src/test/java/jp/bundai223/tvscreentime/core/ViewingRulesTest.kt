@@ -12,6 +12,11 @@ class ViewingRulesTest {
     private val zone = ZoneId.of("Asia/Tokyo")
     private val policy = ViewingPolicy(Duration.ofMinutes(60), LocalTime.of(21, 0), LocalTime.of(7, 0), zone)
     private fun state(pkg: String = "youtube", enabled: Boolean = true, override: Instant? = null) = ViewingState(pkg, setOf("youtube", "appB"), "tv", true, false, enabled, override)
+    private class MemoryStore : KeyValueStore {
+        val values = mutableMapOf<String, String>()
+        override fun get(key: String) = values[key]
+        override fun put(key: String, value: String) { values[key] = value }
+    }
 
     @Test fun commonDailyLimitAppliesToBothAppsAndReleasesAfterQuietHoursAtMidnight() {
         val now = Instant.parse("2026-12-19T10:00:00Z") // 19:00 JST
@@ -55,6 +60,40 @@ class ViewingRulesTest {
         val until = now.plus(Duration.ofMinutes(15))
         assertTrue(ViewingRules.decision(now, policy, state(override = until), Duration.ofHours(1)).reasons.isEmpty())
         assertEquals(setOf(BlockReason.DAILY_LIMIT, BlockReason.QUIET_HOURS), ViewingRules.decision(until, policy, state(override = until), Duration.ofHours(1)).reasons)
+    }
+
+    @Test fun temporaryOverrideDeadlinesUseElapsedDurationOrNextLocalMidnight() {
+        val now = Instant.parse("2026-12-19T14:55:00Z") // 23:55 JST
+        assertEquals(Instant.parse("2026-12-19T15:10:00Z"), ViewingRules.overrideUntil(now, Duration.ofMinutes(15), zone))
+        assertEquals(Instant.parse("2026-12-19T15:25:00Z"), ViewingRules.overrideUntil(now, Duration.ofMinutes(30), zone))
+        assertEquals(Instant.parse("2026-12-19T15:55:00Z"), ViewingRules.overrideUntil(now, Duration.ofMinutes(60), zone))
+        assertEquals(Instant.parse("2026-12-19T15:00:00Z"), ViewingRules.overrideUntil(now, null, zone))
+    }
+
+    @Test fun overrideIsActiveImmediatelyBeforeDeadlineAndExpiresAtDeadline() {
+        val now = Instant.parse("2026-12-19T14:55:00Z")
+        val until = ViewingRules.overrideUntil(now, Duration.ofMinutes(30), zone)
+        assertTrue(ViewingRules.decision(until.minusNanos(1), policy, state(override = until), Duration.ZERO).reasons.isEmpty())
+        assertEquals(setOf(BlockReason.QUIET_HOURS), ViewingRules.decision(until, policy, state(override = until), Duration.ZERO).reasons)
+    }
+
+    @Test fun progressPersistsDailyTotalsAndAbsoluteOverrideAcrossRestartAndMidnight() {
+        val store = MemoryStore()
+        val progress = ViewingProgressStore(store, zone)
+        val ledger = UsageLedger(zone)
+        ledger.add(Instant.parse("2026-12-19T14:58:00Z"), Instant.parse("2026-12-19T15:03:00Z"))
+        val until = Instant.parse("2026-12-19T15:25:00Z")
+        progress.save(Instant.parse("2026-12-19T15:03:00Z"), ledger, until)
+
+        val restored = progress.restore(Instant.parse("2026-12-19T15:10:00Z"))
+        assertEquals(LocalDate.of(2026, 12, 20), restored.today)
+        assertEquals(Duration.ofMinutes(2), restored.ledger.total(LocalDate.of(2026, 12, 19)))
+        assertEquals(Duration.ofMinutes(3), restored.ledger.total(LocalDate.of(2026, 12, 20)))
+        assertEquals(until, restored.overrideUntil)
+
+        val expired = progress.restore(until)
+        assertNull(expired.overrideUntil)
+        assertEquals(Duration.ofMinutes(3), expired.ledger.total(LocalDate.of(2026, 12, 20)))
     }
     @Test fun ledgerCombinesAppsAndPreservesTotalsAfterRemovingAnApp() {
         val ledger = UsageLedger(zone)
