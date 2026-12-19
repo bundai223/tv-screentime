@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ScrollView
 import android.widget.LinearLayout
 import android.widget.EditText
 import android.widget.TimePicker
@@ -23,6 +24,8 @@ import jp.bundai223.tvscreentime.core.PasscodeCredential
 import jp.bundai223.tvscreentime.core.RecoveryCodeCredential
 import android.text.InputType
 import jp.bundai223.tvscreentime.core.PasscodeAttemptLimiter
+import jp.bundai223.tvscreentime.core.TargetAppSelection
+import jp.bundai223.tvscreentime.core.AccessibilityMonitorStatus
 
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
@@ -43,16 +46,17 @@ class MainActivity : Activity() {
         val recoveryCode = RecoveryCodeCredential(store)
         fun currentSetupState() = SetupState(
             credentialsReady = credential.isSet() && recoveryCode.isIssued(),
-            targetAppsReady = store.get("policy.targetApps").orEmpty().split(',').any { it.isNotBlank() },
+            targetAppsReady = TargetAppSelection.hasInstalledTarget(
+                store.get("policy.targetApps").orEmpty().split(',').filter(String::isNotBlank),
+                selectableApps().map { it.first }, packageName,
+            ),
             scheduleConfirmed = store.get("setup.scheduleConfirmed") == "true",
-            accessibilityEnabled = android.provider.Settings.Secure.getInt(
-                contentResolver, android.provider.Settings.Secure.ACCESSIBILITY_ENABLED, 0,
-            ) == 1,
+            accessibilityEnabled = ownMonitoringServiceEnabled(),
         )
         val setup = currentSetupState()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.TOP
             setPadding(48, 32, 48, 32)
         }
         root.addView(TextView(this).apply {
@@ -62,7 +66,7 @@ class MainActivity : Activity() {
         val limiter = PasscodeAttemptLimiter(store)
         if (!credential.isSet()) {
             val first = passcodeInput("パスコード（4〜6桁）").apply { tag = "first-passcode" }
-            val confirmation = passcodeInput("パスコードを再入力")
+            val confirmation = passcodeInput("パスコードを再入力").apply { tag = "confirm-passcode" }
             root.addView(first)
             root.addView(confirmation)
             val savePasscode = TextView(this).apply {
@@ -136,6 +140,14 @@ class MainActivity : Activity() {
             isFocusableInTouchMode = true
             setPadding(16, 14, 16, 14)
             setOnClickListener { showPasscodeReset(recoveryCode, credential, limiter) }
+        })
+        root.addView(TextView(this).apply {
+            text = "パスコードを変更"
+            textSize = 20f
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setPadding(16, 14, 16, 14)
+            setOnClickListener { authenticate(credential, limiter) { showPasscodeChange(credential) } }
         })
         var scheduleRow: TextView? = null
         var activationSwitch: Switch? = null
@@ -271,7 +283,13 @@ class MainActivity : Activity() {
         }
         activationSwitch = activation
         root.addView(activation)
-        setContentView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val setupInputs = listOfNotNull(
+            root.findViewWithTag<EditText>("first-passcode"),
+            root.findViewWithTag<EditText>("confirm-passcode"),
+        )
+        root.addView(createNumericKeypad(setupInputs + dailyLimit))
+        setContentView(ScrollView(this).apply { isFillViewport = true; addView(root) },
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         dailyLimit.requestFocus()
         recoveryCode.pendingCode()?.let { pending ->
             showRecoveryCode(pending) {
@@ -289,29 +307,90 @@ class MainActivity : Activity() {
         setSingleLine(true)
     }
 
+    private fun ownMonitoringServiceEnabled(): Boolean {
+        val enabled = android.provider.Settings.Secure.getString(
+            contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ).orEmpty().split(':')
+        val expected = android.content.ComponentName(packageName, "$packageName.MonitorService").flattenToString()
+        return AccessibilityMonitorStatus.isOwnMonitorEnabled(enabled, expected)
+    }
+
+    private fun createNumericKeypad(inputs: List<EditText>): LinearLayout {
+        var activeInput = inputs.firstOrNull()
+        inputs.forEach { input -> input.setOnFocusChangeListener { _, focused -> if (focused) activeInput = input } }
+        val keypad = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 12)
+        }
+        listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("消去", "0", "⌫")).forEach { keys ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            keys.forEach { key ->
+                val button = TextView(this).apply {
+                    text = key
+                    textSize = 24f
+                    gravity = Gravity.CENTER
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    contentDescription = when (key) { "消去" -> "入力を消去"; "⌫" -> "一桁削除"; else -> key }
+                    setPadding(24, 18, 24, 18)
+                    setOnClickListener {
+                        val field = activeInput ?: return@setOnClickListener
+                        val start = field.selectionStart.coerceAtLeast(0)
+                        val end = field.selectionEnd.coerceAtLeast(start)
+                        val old = field.text.toString()
+                        val updated = when (key) {
+                            "消去" -> ""
+                            "⌫" -> if (start != end) old.removeRange(start, end) else if (start > 0) old.removeRange(start - 1, start) else old
+                            else -> old.replaceRange(start, end, key)
+                        }
+                        field.setText(updated)
+                        val cursor = when (key) {
+                            "消去" -> 0
+                            "⌫" -> if (start != end) start else (start - 1).coerceAtLeast(0)
+                            else -> start + 1
+                        }
+                        field.setSelection(cursor.coerceIn(0, updated.length))
+                        field.requestFocus()
+                    }
+                }
+                row.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            keypad.addView(row, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        return keypad
+    }
+
+    @Suppress("DEPRECATION")
+    private fun selectableApps(): List<Pair<String, String>> {
+        val intents = listOf(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER),
+        )
+        return intents.flatMap { intent -> packageManager.queryIntentActivities(intent, 0) }
+            .mapNotNull { info ->
+                val appPackage = info.activityInfo?.packageName ?: return@mapNotNull null
+                if (!TargetAppSelection.selectable(appPackage, packageName)) return@mapNotNull null
+                appPackage to info.loadLabel(packageManager).toString()
+            }
+            .distinctBy { it.first }
+            .sortedBy { it.second.lowercase() }
+    }
+
     @Suppress("DEPRECATION")
     private fun showAppSelector(
         store: AndroidKeyValueStore,
         credential: PasscodeCredential,
         limiter: PasscodeAttemptLimiter,
     ) {
-        val launchIntents = listOf(
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),
-            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER),
-        )
-        val apps = launchIntents.flatMap { intent -> packageManager.queryIntentActivities(intent, 0) }
-            .mapNotNull { info ->
-                val packageName = info.activityInfo?.packageName ?: return@mapNotNull null
-                packageName to info.loadLabel(packageManager).toString()
-            }
-            .filter { it.first != packageName }
-            .distinctBy { it.first }
-            .sortedBy { it.second.lowercase() }
+        val apps = selectableApps()
         if (apps.isEmpty()) {
             AlertDialog.Builder(this).setMessage("選択できるアプリがありません").setPositiveButton("閉じる", null).show()
             return
         }
-        val selected = store.get("policy.targetApps").orEmpty().split(',').filter(String::isNotBlank).toMutableSet()
+        val availablePackages = apps.map { it.first }.toSet()
+        val selected = store.get("policy.targetApps").orEmpty().split(',')
+            .filter { it in availablePackages }.toMutableSet()
         val checked = BooleanArray(apps.size) { apps[it].first in selected }
         AlertDialog.Builder(this)
             .setTitle("対象アプリを選択")
@@ -400,7 +479,12 @@ class MainActivity : Activity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("設定変更の認証")
             .setMessage("パスコードを入力してください")
-            .setView(input)
+            .setView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(32, 8, 32, 0)
+                addView(input)
+                addView(createNumericKeypad(listOf(input)))
+            })
             .setPositiveButton("認証", null)
             .setNegativeButton("キャンセル", null)
             .create()
@@ -475,6 +559,7 @@ class MainActivity : Activity() {
             addView(recoveryInput)
             addView(newPasscode)
             addView(confirmation)
+            addView(createNumericKeypad(listOf(recoveryInput, newPasscode, confirmation)))
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("復旧コードで再設定")
@@ -528,6 +613,41 @@ class MainActivity : Activity() {
             recoveryInput.requestFocus()
         }
         dialog.setOnDismissListener { handler.removeCallbacksAndMessages(null) }
+        dialog.show()
+    }
+
+    private fun showPasscodeChange(credential: PasscodeCredential) {
+        val newPasscode = passcodeInput("新しいパスコード（4〜6桁）")
+        val confirmation = passcodeInput("新しいパスコードを再入力")
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 8, 32, 0)
+            addView(newPasscode)
+            addView(confirmation)
+            addView(createNumericKeypad(listOf(newPasscode, confirmation)))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("パスコードを変更")
+            .setView(ScrollView(this).apply { addView(content) })
+            .setPositiveButton("保存", null)
+            .setNegativeButton("キャンセル", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val code = newPasscode.text.toString()
+                when {
+                    !code.matches(Regex("[0-9]{4,6}")) -> newPasscode.error = "4〜6桁の数字を入力してください"
+                    code != confirmation.text.toString() -> confirmation.error = "入力が一致しません"
+                    credential.set(code) -> {
+                        newPasscode.text?.clear()
+                        confirmation.text?.clear()
+                        dialog.dismiss()
+                        Toast.makeText(this, "パスコードを変更しました", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            newPasscode.requestFocus()
+        }
         dialog.show()
     }
 }

@@ -7,6 +7,7 @@ confidence: medium
 status: active
 sources:
   - raw/issues/2026-12-20_6/recovery-code.md
+  - raw/issues/2026-12-20_6/pr18-review-remediation.md
 ---
 
 # 復旧コードによるパスコード再設定
@@ -17,4 +18,6 @@ sources:
 
 Java 17 の JVM テストで再設定成功・失敗時の資格情報、設定値、視聴時間を確認済み。Android TV 実機での D-pad 操作と再インストール後の初期状態は未確認。
 
-[検証記録](../../../raw/issues/2026-12-20_6/recovery-code.md)
+登録済みパスコードの変更は、現在のパスコードによる認証が成功した後に新しい4〜6桁の数字と確認入力を保存する。アプリ設定、全体オンオフ、パスコード変更の入力に D-pad 用数字パッドを用意する。キャンセルまたは認証失敗では設定を適用しない。画面操作とリモコンでのフォーカス移動は実機未確認。
+
+[検証記録](../../../raw/issues/2026-12-20_6/recovery-code.md)、[PR #18 レビュー対応](../../../raw/issues/2026-12-20_6/pr18-review-remediation.md)

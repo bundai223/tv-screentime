@@ -151,6 +151,23 @@ enum class SetupRequirement {
     ACCESSIBILITY,
 }
 
+/** Package rules shared by app selection and the setup completion check. */
+object TargetAppSelection {
+    const val TERRESTRIAL_PACKAGE = "jp.co.sharp.av.android.aquostvapp"
+
+    fun selectable(packageName: String, ownPackage: String): Boolean =
+        packageName != ownPackage && packageName != TERRESTRIAL_PACKAGE
+
+    fun hasInstalledTarget(selected: Collection<String>, installed: Collection<String>, ownPackage: String): Boolean =
+        selected.any { selectable(it, ownPackage) && it in installed }
+}
+
+/** Readiness requires this app's monitor component, not any enabled service. */
+object AccessibilityMonitorStatus {
+    fun isOwnMonitorEnabled(enabledComponents: Collection<String>, ownComponent: String): Boolean =
+        enabledComponents.any { it.equals(ownComponent, ignoreCase = true) }
+}
+
 data class SetupState(
     val credentialsReady: Boolean,
     val targetAppsReady: Boolean,

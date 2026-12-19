@@ -45,6 +45,25 @@ class SetupStateTest {
     }
 
     @Test
+    fun targetAppSetupRequiresAnInstalledNonSystemTarget() {
+        val installed = listOf("video.app", "jp.co.sharp.av.android.aquostvapp", "jp.bundai223.tvscreentime")
+        assertTrue(TargetAppSelection.hasInstalledTarget(listOf("video.app"), installed, "jp.bundai223.tvscreentime"))
+        assertFalse(TargetAppSelection.hasInstalledTarget(listOf("removed.app"), installed, "jp.bundai223.tvscreentime"))
+        assertFalse(TargetAppSelection.hasInstalledTarget(listOf("jp.bundai223.tvscreentime"), installed, "jp.bundai223.tvscreentime"))
+        assertFalse(TargetAppSelection.hasInstalledTarget(listOf(TargetAppSelection.TERRESTRIAL_PACKAGE), installed, "jp.bundai223.tvscreentime"))
+    }
+
+    @Test
+    fun accessibilityReadinessRequiresThisAppsMonitorComponent() {
+        val own = "jp.bundai223.tvscreentime/jp.bundai223.tvscreentime.MonitorService"
+        assertTrue(AccessibilityMonitorStatus.isOwnMonitorEnabled(listOf(own), own))
+        assertFalse(AccessibilityMonitorStatus.isOwnMonitorEnabled(
+            listOf("other.app/other.app.AccessibilityService"), own,
+        ))
+        assertFalse(AccessibilityMonitorStatus.isOwnMonitorEnabled(emptyList(), own))
+    }
+
+    @Test
     fun passcodeCanBeVerifiedAfterReloadAndRejectsMismatch() {
         val credential = PasscodeCredential(store)
         assertTrue(credential.set("1234"))
@@ -89,14 +108,18 @@ class SetupStateTest {
         assertTrue(credential.set("1234"))
         val recovery = RecoveryCodeCredential(store)
         val code = recovery.issue()!!
-        store.put("setup.targetApps", "youtube,netflix")
+        store.put("policy.targetApps", "youtube,netflix")
         store.put("policy.dailyLimitMinutes", "60")
         store.put("policy.quietStart", "21:00")
+        store.put("policy.quietEnd", "07:00")
+        store.put("policy.terrestrialNightOnly", "true")
         store.put("usage.2026-12-20.seconds", "1200")
         val unchanged = mapOf(
-            "setup.targetApps" to "youtube,netflix",
+            "policy.targetApps" to "youtube,netflix",
             "policy.dailyLimitMinutes" to "60",
             "policy.quietStart" to "21:00",
+            "policy.quietEnd" to "07:00",
+            "policy.terrestrialNightOnly" to "true",
             "usage.2026-12-20.seconds" to "1200",
         )
 
@@ -113,6 +136,7 @@ class SetupStateTest {
         val recovery = RecoveryCodeCredential(store)
         val code = recovery.issue()!!
         store.put("policy.dailyLimitMinutes", "90")
+        store.put("policy.targetApps", "video.app")
         store.put("usage.2026-12-20.seconds", "1200")
 
         assertFalse(recovery.resetPasscode("000000000000", "5678"))
@@ -120,6 +144,7 @@ class SetupStateTest {
         assertTrue(PasscodeCredential(store).verify("1234"))
         assertFalse(PasscodeCredential(store).verify("5678"))
         assertEquals("90", store.get("policy.dailyLimitMinutes"))
+        assertEquals("video.app", store.get("policy.targetApps"))
         assertEquals("1200", store.get("usage.2026-12-20.seconds"))
     }
 
