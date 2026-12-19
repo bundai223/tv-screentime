@@ -14,13 +14,15 @@ import android.widget.TextView
 import jp.bundai223.tvscreentime.core.LimitActivation
 import jp.bundai223.tvscreentime.core.SetupRequirement
 import jp.bundai223.tvscreentime.core.SetupState
+import jp.bundai223.tvscreentime.core.PasscodeCredential
+import android.text.InputType
 
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = AndroidKeyValueStore(this)
         val setup = SetupState(
-            credentialsReady = store.get("setup.credentialsReady") == "true",
+            credentialsReady = PasscodeCredential(store).isSet(),
             targetAppsReady = store.get("setup.targetAppsReady") == "true",
             scheduleConfirmed = store.get("setup.scheduleConfirmed") == "true",
             accessibilityEnabled = android.provider.Settings.Secure.getInt(
@@ -36,6 +38,45 @@ class MainActivity : Activity() {
             text = "初回セットアップ"
             textSize = 30f
         })
+        val credential = PasscodeCredential(store)
+        if (!credential.isSet()) {
+            val first = passcodeInput("パスコード（4〜6桁）")
+            val confirmation = passcodeInput("パスコードを再入力")
+            root.addView(first)
+            root.addView(confirmation)
+            val savePasscode = TextView(this).apply {
+                text = "パスコードを設定"
+                textSize = 22f
+                isFocusable = true
+                isFocusableInTouchMode = true
+                setOnClickListener {
+                    val code = first.text.toString()
+                    when {
+                        !code.matches(Regex("[0-9]{4,6}")) -> first.error = "4〜6桁の数字を入力してください"
+                        code != confirmation.text.toString() -> confirmation.error = "入力が一致しません"
+                        credential.set(code) -> {
+                            first.text?.clear()
+                            confirmation.text?.clear()
+                            first.visibility = View.GONE
+                            confirmation.visibility = View.GONE
+                            visibility = View.GONE
+                            root.findViewWithTag<TextView>("credential-status")?.text = "✓ 完了　パスコード"
+                        }
+                    }
+                }
+            }
+            root.addView(savePasscode)
+            root.addView(TextView(this).apply {
+                tag = "credential-status"
+                text = "○ 未完了　パスコード"
+                textSize = 22f
+            })
+        } else {
+            root.addView(TextView(this).apply {
+                text = "✓ 完了　パスコード"
+                textSize = 22f
+            })
+        }
         val dailyLimit = EditText(this).apply {
             val saved = store.get("policy.dailyLimitMinutes")?.toIntOrNull()?.takeIf { it in 1..1440 } ?: 60
             setText(saved.toString())
@@ -102,6 +143,14 @@ class MainActivity : Activity() {
         root.addView(activation)
         setContentView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         dailyLimit.requestFocus()
+    }
+
+    private fun passcodeInput(label: String) = EditText(this).apply {
+        hint = label
+        inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        isFocusable = true
+        isFocusableInTouchMode = true
+        setSingleLine(true)
     }
 
     private fun makeTimePicker(

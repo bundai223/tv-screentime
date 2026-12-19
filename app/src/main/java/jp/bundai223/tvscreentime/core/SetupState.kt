@@ -1,5 +1,33 @@
 package jp.bundai223.tvscreentime.core
 
+import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+import java.util.Base64
+
+class PasscodeCredential(private val store: KeyValueStore) {
+    fun isSet(): Boolean = store.get(SALT_KEY) != null && store.get(HASH_KEY) != null
+
+    fun set(passcode: String): Boolean {
+        if (!passcode.matches(Regex("[0-9]{4,6}"))) return false
+        val salt = ByteArray(16).also(SecureRandom()::nextBytes)
+        val hash = derive(passcode, salt)
+        store.put(SALT_KEY, Base64.getEncoder().encodeToString(salt))
+        store.put(HASH_KEY, Base64.getEncoder().encodeToString(hash))
+        return true
+    }
+
+    private fun derive(passcode: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(passcode.toCharArray(), salt, 120_000, 256)
+        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    }
+
+    private companion object {
+        const val SALT_KEY = "credentials.passcodeSalt"
+        const val HASH_KEY = "credentials.passcodeHash"
+    }
+}
+
 enum class SetupRequirement {
     PASSCODE_AND_RECOVERY,
     TARGET_APPS,
