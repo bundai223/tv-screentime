@@ -26,6 +26,11 @@ import android.text.InputType
 import jp.bundai223.tvscreentime.core.PasscodeAttemptLimiter
 import jp.bundai223.tvscreentime.core.TargetAppSelection
 import jp.bundai223.tvscreentime.core.AccessibilityMonitorStatus
+import jp.bundai223.tvscreentime.core.ViewingProgressStore
+import jp.bundai223.tvscreentime.core.ViewingRules
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
 
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
@@ -142,6 +147,16 @@ class MainActivity : Activity() {
             setPadding(16, 14, 16, 14)
             setOnClickListener { authenticate(credential, limiter) { showPasscodeChange(credential) } }
         })
+        if (credential.isSet()) {
+            root.addView(TextView(this).apply {
+                text = "視聴制限を一時解除"
+                textSize = 20f
+                isFocusable = true
+                isFocusableInTouchMode = true
+                setPadding(16, 14, 16, 14)
+                setOnClickListener { showTemporaryOverride(store, credential, limiter) }
+            })
+        }
         var scheduleRow: TextView? = null
         var activationSwitch: Switch? = null
         fun markScheduleComplete() {
@@ -528,6 +543,33 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener { handler.removeCallbacksAndMessages(null) }
         dialog.setOnCancelListener { onCancelled() }
         dialog.show()
+    }
+
+    private fun showTemporaryOverride(
+        store: AndroidKeyValueStore,
+        credential: PasscodeCredential,
+        limiter: PasscodeAttemptLimiter,
+    ) {
+        authenticate(credential, limiter) {
+            val choices = listOf(
+                "15分" to Duration.ofMinutes(15),
+                "30分" to Duration.ofMinutes(30),
+                "1時間" to Duration.ofHours(1),
+                "その日は無制限" to null,
+            )
+            AlertDialog.Builder(this)
+                .setTitle("一時解除の時間")
+                .setItems(choices.map { it.first }.toTypedArray()) { _, which ->
+                    val now = Instant.now()
+                    val zone = ZoneId.systemDefault()
+                    val progress = ViewingProgressStore(store, zone).restore(now)
+                    val until = ViewingRules.overrideUntil(now, choices[which].second, zone)
+                    ViewingProgressStore(store, zone).save(now, progress.ledger, until)
+                    Toast.makeText(this, "${choices[which].first}解除しました", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        }
     }
 
     private fun showRecoveryCode(code: String, onAcknowledged: () -> Unit) {

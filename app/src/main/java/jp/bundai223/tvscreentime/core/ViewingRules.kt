@@ -28,6 +28,10 @@ data class RuleDecision(val reasons: Set<BlockReason>, val releaseAt: Instant?)
 enum class BlockReason { DAILY_LIMIT, QUIET_HOURS }
 
 object ViewingRules {
+    /** Computes a temporary override deadline from the choice time in the policy's local zone. */
+    fun overrideUntil(now: Instant, duration: Duration?, zone: ZoneId): Instant =
+        duration?.let(now::plus) ?: now.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+
     private fun isDailyTarget(state: ViewingState): Boolean =
         state.packageName != null && state.packageName != state.terrestrialPackage &&
             state.packageName in state.dailyEligiblePackages
@@ -105,3 +109,35 @@ class UsageLedger(private val zone: ZoneId, initial: Map<LocalDate, Duration> = 
     }
     fun snapshot(): Map<LocalDate, Duration> = totals.toMap()
 }
+
+/** Persists daily totals and the absolute override deadline; downtime is never added on restore. */
+class ViewingProgressStore(private val store: KeyValueStore, private val zone: ZoneId) {
+    fun save(now: Instant, ledger: UsageLedger, overrideUntil: Instant?) {
+        val totals = ledger.snapshot().entries.sortedBy { it.key }.joinToString(";") { (date, duration) ->
+            "${date}:$duration"
+        }
+        store.put(TOTALS_KEY, totals)
+        store.put(OVERRIDE_KEY, overrideUntil?.toString().orEmpty())
+        store.put(SAVED_AT_KEY, now.toString())
+    }
+
+    fun restore(now: Instant): RestoredProgress {
+        val totals = store.get(TOTALS_KEY).orEmpty().split(';').mapNotNull { entry ->
+            val parts = entry.split(':', limit = 2)
+            if (parts.size != 2) return@mapNotNull null
+            runCatching { LocalDate.parse(parts[0]) to Duration.parse(parts[1]) }.getOrNull()
+        }.toMap().filterValues { !it.isNegative }
+        val today = now.atZone(zone).toLocalDate()
+        val until = store.get(OVERRIDE_KEY)?.let { runCatching { Instant.parse(it) }.getOrNull() }
+            ?.takeIf { now < it }
+        return RestoredProgress(UsageLedger(zone, totals), until, today)
+    }
+
+    private companion object {
+        const val TOTALS_KEY = "progress.dailyTotals"
+        const val OVERRIDE_KEY = "progress.overrideUntil"
+        const val SAVED_AT_KEY = "progress.savedAt"
+    }
+}
+
+data class RestoredProgress(val ledger: UsageLedger, val overrideUntil: Instant?, val today: LocalDate)
