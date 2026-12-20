@@ -124,6 +124,8 @@ class ForegroundUsageTracker(
     }
 }
 
+fun isResumeEventAfterScreenOff(screenOffAt: Instant, eventAt: Instant): Boolean = eventAt.isAfter(screenOffAt)
+
 /** Persists daily totals and the absolute override deadline; downtime is never added on restore. */
 class ViewingProgressStore(private val store: KeyValueStore, private val zone: ZoneId) {
     fun save(now: Instant, ledger: UsageLedger, overrideUntil: Instant?) {

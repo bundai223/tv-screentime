@@ -11,6 +11,7 @@ import jp.bundai223.tvscreentime.core.ViewingProgressStore
 import jp.bundai223.tvscreentime.core.ViewingState
 import jp.bundai223.tvscreentime.core.ViewingRules
 import jp.bundai223.tvscreentime.core.ForegroundUsageTracker
+import jp.bundai223.tvscreentime.core.isResumeEventAfterScreenOff
 import java.time.Instant
 import java.time.ZoneId
 
@@ -20,6 +21,7 @@ class MonitorService : AccessibilityService() {
     private var current: String? = null
     private var since: Instant? = null
     private var screenOn = true
+    private var screenOffAt: Instant? = null
     private val screenState = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val now = Instant.now()
@@ -28,8 +30,10 @@ class MonitorService : AccessibilityService() {
                 since = null
                 current = null
                 screenOn = false
+                screenOffAt = now
             } else if (intent.action == Intent.ACTION_SCREEN_ON) {
                 screenOn = true
+                screenOffAt = null
             }
             progress.save(now, ledger, null)
         }
@@ -47,8 +51,12 @@ class MonitorService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val packageName = event.packageName?.toString() ?: return
-        if (!screenOn) return
         val now = Instant.now()
+        if (!screenOn && screenOffAt?.let { isResumeEventAfterScreenOff(it, now) } == true) {
+            screenOn = true
+            screenOffAt = null
+        }
+        if (!screenOn) return
         since?.let { start -> tracker.transition(current, start, now) }
         current = packageName
         since = now
