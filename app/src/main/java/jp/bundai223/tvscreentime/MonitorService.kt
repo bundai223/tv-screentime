@@ -109,6 +109,7 @@ class MonitorService : AccessibilityService() {
         }
         if (!screenOn) return
         if (packageName == this.packageName && blockOverlay != null) return
+        overrideUntil = progress.restore(now).overrideUntil
         since?.let { start -> tracker.transition(current, start, now) }
         current = packageName
         since = now
@@ -147,12 +148,19 @@ class MonitorService : AccessibilityService() {
                 } else false
             }
         }
+        val temporaryOverride = Button(this).apply {
+            text = "一時解除"
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setOnClickListener { openTemporaryOverride() }
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(48, 32, 48, 32)
             setBackgroundColor(android.graphics.Color.rgb(18, 24, 32))
             addView(message, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(temporaryOverride, LinearLayout.LayoutParams(-2, -2))
             addView(home, LinearLayout.LayoutParams(-2, -2))
             isFocusable = true
             setOnKeyListener { _, keyCode, event ->
@@ -170,7 +178,19 @@ class MonitorService : AccessibilityService() {
         ).apply { gravity = Gravity.CENTER })
         blockOverlay = content
         blockMessage = message
-        home.requestFocus()
+        temporaryOverride.requestFocus()
+    }
+
+    private fun openTemporaryOverride() {
+        val now = Instant.now()
+        since?.let { tracker.transition(current, it, now) }
+        current = packageName
+        since = now
+        tracker.blocked = false
+        updateBlockOverlay(RuleDecision(emptySet(), null))
+        startActivity(Intent(this, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_TEMPORARY_OVERRIDE, true)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
 
     private fun blockText(decision: RuleDecision): String {

@@ -95,6 +95,28 @@ class ViewingRulesTest {
         assertNull(expired.overrideUntil)
         assertEquals(Duration.ofMinutes(3), expired.ledger.total(LocalDate.of(2026, 12, 20)))
     }
+
+    @Test fun cancelledOrFailedOverrideKeepsBlockAndSuccessfulChoiceReleasesItUntilDeadline() {
+        val store = MemoryStore()
+        val progress = ViewingProgressStore(store, zone)
+        val now = Instant.parse("2026-12-19T14:55:00Z") // 23:55 JST
+        val ledger = UsageLedger(zone, mapOf(LocalDate.of(2026, 12, 19) to Duration.ofHours(1)))
+        progress.save(now, ledger, null)
+
+        // Cancellation and failed authentication do not save a new deadline.
+        val unchanged = progress.restore(now)
+        assertNull(unchanged.overrideUntil)
+        assertEquals(setOf(BlockReason.DAILY_LIMIT, BlockReason.QUIET_HOURS),
+            ViewingRules.decision(now, policy, state(override = unchanged.overrideUntil), unchanged.ledger.total(LocalDate.of(2026, 12, 19))).reasons)
+
+        val until = ViewingRules.overrideUntil(now, Duration.ofMinutes(30), zone)
+        progress.save(now, unchanged.ledger, until)
+        val granted = progress.restore(now)
+        assertTrue(ViewingRules.decision(now, policy, state(override = granted.overrideUntil), granted.ledger.total(LocalDate.of(2026, 12, 19))).reasons.isEmpty())
+        assertEquals(setOf(BlockReason.QUIET_HOURS), ViewingRules.decision(
+            until, policy, state(override = progress.restore(until).overrideUntil), granted.ledger.total(LocalDate.of(2026, 12, 20)),
+        ).reasons)
+    }
     @Test fun ledgerCombinesAppsAndPreservesTotalsAfterRemovingAnApp() {
         val ledger = UsageLedger(zone)
         val start = Instant.parse("2026-12-19T06:00:00Z")

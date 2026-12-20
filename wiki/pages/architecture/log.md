@@ -1,4 +1,5 @@
 # architecture 更新履歴（追記専用）
+- 2026-12-20 [Update] 視聴ルールと日次集計の境界: ブロック画面から既存認証・四択・期限保存へ接続し、実機未確認範囲を記録（[raw](../../../raw/issues/2026-12-20_8/block-overlay-temporary-override.md)）
 - 2026-12-20 [Update] 視聴ルールと日次集計の境界: 認証後の四択と期限保存の UI を追記（[raw](../../../raw/issues/2026-12-20_7/override-choice-ui.md)）
 - 2026-12-20 [Update] 視聴ルールと日次集計の境界: 日別使用量と解除期限の永続化・再起動復元を追記（[raw](../../../raw/issues/2026-12-20_7/progress-persistence.md)）
 - 2026-12-19 [Create] 視聴ルールと日次集計の境界: 解除時刻と JVM 検証を記録（[raw](../../../raw/issues/2026-12-19_5/viewing-rules-verification.md)）
