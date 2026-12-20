@@ -131,6 +131,46 @@ class ViewingRulesTest {
         assertEquals(Duration.ofMinutes(5), ledger.total(start.atZone(zone).toLocalDate()))
     }
 
+    @Test fun timerReevaluatesQuietBoundariesAndOverrideExpiryWithoutForegroundSwitch() {
+        val ledger = UsageLedger(zone)
+        val tracker = ForegroundUsageTracker(setOf("youtube"), ledger)
+        val day = LocalDate.of(2026, 12, 19)
+        val evening = Instant.parse("2026-12-19T11:59:59Z") // 20:59:59 JST
+        val state = state()
+        assertTrue(tracker.reevaluate("youtube", evening, evening, policy, state).reasons.isEmpty())
+        assertEquals(setOf(BlockReason.QUIET_HOURS), tracker.reevaluate(
+            "youtube", evening, evening.plusSeconds(1), policy, state,
+        ).reasons)
+        assertEquals(Duration.ofSeconds(1), ledger.total(day))
+        val morning = Instant.parse("2026-12-19T22:00:00Z") // 07:00 JST
+        assertTrue(tracker.reevaluate("youtube", evening.plusSeconds(1), morning, policy, state).reasons.isEmpty())
+
+        val expiryTracker = ForegroundUsageTracker(setOf("youtube"), ledger)
+        val until = Instant.parse("2026-12-19T15:00:00Z") // midnight JST
+        assertTrue(expiryTracker.reevaluate(
+            "youtube", until.minusSeconds(1), until.minusSeconds(1), policy, state.copy(overrideUntil = until),
+        ).reasons.isEmpty())
+        assertEquals(setOf(BlockReason.QUIET_HOURS), expiryTracker.reevaluate(
+            "youtube", until.minusSeconds(1), until, policy, state.copy(overrideUntil = until),
+        ).reasons)
+    }
+
+    @Test fun timerReevaluatesDailyLimitAndMidnightWithoutForegroundSwitch() {
+        val ledger = UsageLedger(zone, mapOf(LocalDate.of(2026, 12, 19) to Duration.ofMinutes(59).plusSeconds(59)))
+        val tracker = ForegroundUsageTracker(setOf("youtube"), ledger)
+        val state = state()
+        val lastSecond = Instant.parse("2026-12-19T02:59:59Z") // 11:59:59 JST
+        assertEquals(setOf(BlockReason.DAILY_LIMIT), tracker.reevaluate(
+            "youtube", lastSecond, lastSecond.plusSeconds(1), policy, state,
+        ).reasons)
+        val midnight = Instant.parse("2026-12-19T15:00:00Z")
+        assertEquals(setOf(BlockReason.QUIET_HOURS), tracker.reevaluate(
+            "youtube", midnight, midnight.plusSeconds(1), policy, state,
+        ).reasons)
+        assertEquals(Duration.ofHours(1), ledger.total(LocalDate.of(2026, 12, 19)))
+        assertEquals(Duration.ZERO, ledger.total(LocalDate.of(2026, 12, 20)))
+    }
+
     @Test fun resumeEventMustBeNewerThanScreenOff() {
         val off = Instant.parse("2026-12-19T06:00:00Z")
         assertFalse(isResumeEventAfterScreenOff(off, off.minusSeconds(1)))

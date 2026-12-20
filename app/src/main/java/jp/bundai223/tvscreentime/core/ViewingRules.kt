@@ -122,6 +122,14 @@ class ForegroundUsageTracker(
             ledger.add(from, to)
         }
     }
+
+    fun reevaluate(previous: String?, from: Instant, now: Instant, policy: ViewingPolicy, state: ViewingState): RuleDecision {
+        transition(previous, from, now)
+        val date = now.atZone(policy.zone).toLocalDate()
+        val decision = ViewingRules.decision(now, policy, state, ledger.total(date))
+        blocked = decision.reasons.isNotEmpty()
+        return decision
+    }
 }
 
 fun isResumeEventAfterScreenOff(screenOffAt: Instant, eventAt: Instant): Boolean = eventAt.isAfter(screenOffAt)
