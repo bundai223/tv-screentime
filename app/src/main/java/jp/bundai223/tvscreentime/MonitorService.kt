@@ -8,7 +8,18 @@ import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.graphics.PixelFormat
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.view.accessibility.AccessibilityEvent
+import jp.bundai223.tvscreentime.core.BlockOverlayAction
+import jp.bundai223.tvscreentime.core.BlockOverlayState
+import jp.bundai223.tvscreentime.core.RuleDecision
 import jp.bundai223.tvscreentime.core.ViewingProgressStore
 import jp.bundai223.tvscreentime.core.ViewingState
 import jp.bundai223.tvscreentime.core.ViewingRules
@@ -20,6 +31,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 class MonitorService : AccessibilityService() {
     private lateinit var progress: ViewingProgressStore
@@ -29,6 +41,9 @@ class MonitorService : AccessibilityService() {
     private var screenOn = true
     private var screenOffAt: Instant? = null
     private var overrideUntil: Instant? = null
+    private val blockOverlayState = BlockOverlayState()
+    private var blockOverlay: View? = null
+    private var blockMessage: TextView? = null
     private val handler = Handler(Looper.getMainLooper())
     private val reevaluate = object : Runnable {
         override fun run() {
@@ -43,11 +58,12 @@ class MonitorService : AccessibilityService() {
                     ZoneId.systemDefault(),
                     store.get("policy.terrestrialNightOnly") == "true",
                 )
-                tracker.reevaluate(packageName, start, now, policy, ViewingState(
+                val decision = tracker.reevaluate(packageName, start, now, policy, ViewingState(
                     packageName, targetPackages(), TERRESTRIAL_PACKAGE, screenOn = true,
                     blocked = tracker.blocked, limitsEnabled = LimitActivation(store).isRequested(),
                     overrideUntil = overrideUntil,
                 ))
+                updateBlockOverlay(decision)
                 since = now
                 progress.save(now, ledger, overrideUntil)
             }
@@ -92,6 +108,7 @@ class MonitorService : AccessibilityService() {
             screenOffAt = null
         }
         if (!screenOn) return
+        if (packageName == this.packageName && blockOverlay != null) return
         since?.let { start -> tracker.transition(current, start, now) }
         current = packageName
         since = now
@@ -102,6 +119,82 @@ class MonitorService : AccessibilityService() {
 
     private fun targetPackages() = AndroidKeyValueStore(this).get("policy.targetApps").orEmpty().split(',').filter(String::isNotBlank).toSet()
 
+    private fun updateBlockOverlay(decision: RuleDecision) {
+        when (blockOverlayState.update(decision.reasons.isNotEmpty())) {
+            BlockOverlayAction.SHOW -> showBlockOverlay(decision)
+            BlockOverlayAction.UPDATE -> blockMessage?.text = blockText(decision)
+            BlockOverlayAction.DISMISS -> removeBlockOverlay()
+            BlockOverlayAction.NONE -> Unit
+        }
+    }
+
+    private fun showBlockOverlay(decision: RuleDecision) {
+        val message = TextView(this).apply {
+            text = blockText(decision)
+            textSize = 24f
+            setTextColor(android.graphics.Color.WHITE)
+            gravity = Gravity.CENTER
+        }
+        val home = Button(this).apply {
+            text = "ホームへ戻る"
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setOnClickListener { goHome() }
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    goHome()
+                    true
+                } else false
+            }
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(48, 32, 48, 32)
+            setBackgroundColor(android.graphics.Color.rgb(18, 24, 32))
+            addView(message, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(home, LinearLayout.LayoutParams(-2, -2))
+            isFocusable = true
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    goHome()
+                    true
+                } else false
+            }
+        }
+        val window = getSystemService(WINDOW_SERVICE) as WindowManager
+        window.addView(content, WindowManager.LayoutParams(
+            -1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.CENTER })
+        blockOverlay = content
+        blockMessage = message
+        home.requestFocus()
+    }
+
+    private fun blockText(decision: RuleDecision): String {
+        val reasons = decision.reasons.map {
+            when (it) {
+                jp.bundai223.tvscreentime.core.BlockReason.DAILY_LIMIT -> "1日の上限に達しました"
+                jp.bundai223.tvscreentime.core.BlockReason.QUIET_HOURS -> "夜間の視聴時間です"
+            }
+        }.joinToString("\n")
+        val release = decision.releaseAt?.atZone(ZoneId.systemDefault())
+            ?.format(DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm")) ?: ""
+        return "$reasons\n\n視聴可能になる時刻: $release"
+    }
+
+    private fun removeBlockOverlay() {
+        blockOverlay?.let { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) }
+        blockOverlay = null
+        blockMessage = null
+    }
+
+    private fun goHome() {
+        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     private val tracker by lazy { ForegroundUsageTracker(targetPackages(), ledger) }
 
     override fun onDestroy() {
@@ -110,6 +203,7 @@ class MonitorService : AccessibilityService() {
             progress.save(Instant.now(), ledger, overrideUntil)
         }
         handler.removeCallbacks(reevaluate)
+        if (blockOverlayState.stop() == BlockOverlayAction.DISMISS) removeBlockOverlay()
         runCatching { unregisterReceiver(screenState) }
         super.onDestroy()
     }

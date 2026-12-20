@@ -27,6 +27,22 @@ data class ViewingState(
 data class RuleDecision(val reasons: Set<BlockReason>, val releaseAt: Instant?)
 enum class BlockReason { DAILY_LIMIT, QUIET_HOURS }
 
+enum class BlockOverlayAction { SHOW, UPDATE, DISMISS, NONE }
+
+/** Tracks overlay visibility so repeated rule ticks update one window instead of adding duplicates. */
+class BlockOverlayState {
+    private var visible = false
+
+    fun update(blocked: Boolean): BlockOverlayAction = when {
+        blocked && visible -> BlockOverlayAction.UPDATE
+        blocked -> { visible = true; BlockOverlayAction.SHOW }
+        visible -> { visible = false; BlockOverlayAction.DISMISS }
+        else -> BlockOverlayAction.NONE
+    }
+
+    fun stop(): BlockOverlayAction = update(false)
+}
+
 object ViewingRules {
     /** Computes a temporary override deadline from the choice time in the policy's local zone. */
     fun overrideUntil(now: Instant, duration: Duration?, zone: ZoneId): Instant =

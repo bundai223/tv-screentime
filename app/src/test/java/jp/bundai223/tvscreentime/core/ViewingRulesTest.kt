@@ -122,6 +122,16 @@ class ViewingRulesTest {
         assertEquals(Duration.ofMinutes(10), ledger.total(start.atZone(zone).toLocalDate()))
     }
 
+    @Test fun blockOverlayIsShownOnceUpdatedAndDismissedWhenAllowedOrServiceStops() {
+        val overlay = BlockOverlayState()
+        assertEquals(BlockOverlayAction.SHOW, overlay.update(true))
+        assertEquals(BlockOverlayAction.UPDATE, overlay.update(true))
+        assertEquals(BlockOverlayAction.DISMISS, overlay.update(false))
+        assertEquals(BlockOverlayAction.NONE, overlay.update(false))
+        assertEquals(BlockOverlayAction.SHOW, overlay.update(true))
+        assertEquals(BlockOverlayAction.DISMISS, overlay.stop())
+    }
+
     @Test fun screenOffClosesForegroundIntervalAndDarkTimeIsNotAdded() {
         val ledger = UsageLedger(zone)
         val tracker = ForegroundUsageTracker(setOf("appA"), ledger)
