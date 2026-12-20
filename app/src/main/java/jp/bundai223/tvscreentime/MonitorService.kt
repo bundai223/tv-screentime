@@ -1,6 +1,10 @@
 package jp.bundai223.tvscreentime
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import jp.bundai223.tvscreentime.core.ViewingProgressStore
@@ -15,15 +19,35 @@ class MonitorService : AccessibilityService() {
     private lateinit var ledger: jp.bundai223.tvscreentime.core.UsageLedger
     private var current: String? = null
     private var since: Instant? = null
+    private var screenOn = true
+    private val screenState = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val now = Instant.now()
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                since?.let { tracker.transition(current, it, now) }
+                since = null
+                current = null
+                screenOn = false
+            } else if (intent.action == Intent.ACTION_SCREEN_ON) {
+                screenOn = true
+            }
+            progress.save(now, ledger, null)
+        }
+    }
 
     override fun onServiceConnected() {
         progress = ViewingProgressStore(AndroidKeyValueStore(this), ZoneId.systemDefault())
         ledger = progress.restore(Instant.now()).ledger
+        registerReceiver(screenState, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        })
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val packageName = event.packageName?.toString() ?: return
+        if (!screenOn) return
         val now = Instant.now()
         since?.let { start -> tracker.transition(current, start, now) }
         current = packageName
@@ -42,6 +66,7 @@ class MonitorService : AccessibilityService() {
             since?.let { tracker.transition(current, it, Instant.now()) }
             progress.save(Instant.now(), ledger, null)
         }
+        runCatching { unregisterReceiver(screenState) }
         super.onDestroy()
     }
 

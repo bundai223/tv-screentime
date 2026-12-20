@@ -122,6 +122,15 @@ class ViewingRulesTest {
         assertEquals(Duration.ofMinutes(10), ledger.total(start.atZone(zone).toLocalDate()))
     }
 
+    @Test fun screenOffClosesForegroundIntervalAndDarkTimeIsNotAdded() {
+        val ledger = UsageLedger(zone)
+        val tracker = ForegroundUsageTracker(setOf("appA"), ledger)
+        val start = Instant.parse("2026-12-19T06:00:00Z")
+        val off = start.plusSeconds(300)
+        tracker.transition("appA", start, off)
+        assertEquals(Duration.ofMinutes(5), ledger.total(start.atZone(zone).toLocalDate()))
+    }
+
     @Test fun atMidnightOnlyTheQuietReasonRemains() {
         val midnight = Instant.parse("2026-12-19T15:00:00Z")
         val decision = ViewingRules.decision(midnight, policy, state(), Duration.ZERO)
