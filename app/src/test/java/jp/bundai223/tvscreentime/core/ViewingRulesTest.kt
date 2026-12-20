@@ -112,6 +112,16 @@ class ViewingRulesTest {
         assertEquals(Duration.ofHours(1), ledger.total(date))
     }
 
+    @Test fun foregroundTrackerCountsTargetSwitchAndSkipsBlockedInterval() {
+        val ledger = UsageLedger(zone)
+        val tracker = ForegroundUsageTracker(setOf("appA", "appB"), ledger)
+        val start = Instant.parse("2026-12-19T06:00:00Z")
+        tracker.transition("appA", start, start.plusSeconds(600))
+        tracker.blocked = true
+        tracker.transition("appB", start.plusSeconds(600), start.plusSeconds(1200))
+        assertEquals(Duration.ofMinutes(10), ledger.total(start.atZone(zone).toLocalDate()))
+    }
+
     @Test fun atMidnightOnlyTheQuietReasonRemains() {
         val midnight = Instant.parse("2026-12-19T15:00:00Z")
         val decision = ViewingRules.decision(midnight, policy, state(), Duration.ZERO)

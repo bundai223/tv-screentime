@@ -110,6 +110,20 @@ class UsageLedger(private val zone: ZoneId, initial: Map<LocalDate, Duration> = 
     fun snapshot(): Map<LocalDate, Duration> = totals.toMap()
 }
 
+/** Adds only completed foreground intervals accepted by the existing viewing rules. */
+class ForegroundUsageTracker(
+    private val targets: Set<String>,
+    private val ledger: UsageLedger,
+) {
+    var blocked: Boolean = false
+
+    fun transition(previous: String?, from: Instant, to: Instant) {
+        if (ViewingRules.shouldCount(ViewingState(previous, targets, screenOn = true, blocked = blocked, limitsEnabled = true))) {
+            ledger.add(from, to)
+        }
+    }
+}
+
 /** Persists daily totals and the absolute override deadline; downtime is never added on restore. */
 class ViewingProgressStore(private val store: KeyValueStore, private val zone: ZoneId) {
     fun save(now: Instant, ledger: UsageLedger, overrideUntil: Instant?) {
