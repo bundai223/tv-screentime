@@ -95,6 +95,28 @@ class ViewingRulesTest {
         assertNull(expired.overrideUntil)
         assertEquals(Duration.ofMinutes(3), expired.ledger.total(LocalDate.of(2026, 12, 20)))
     }
+
+    @Test fun cancelledOrFailedOverrideKeepsBlockAndSuccessfulChoiceReleasesItUntilDeadline() {
+        val store = MemoryStore()
+        val progress = ViewingProgressStore(store, zone)
+        val now = Instant.parse("2026-12-19T14:55:00Z") // 23:55 JST
+        val ledger = UsageLedger(zone, mapOf(LocalDate.of(2026, 12, 19) to Duration.ofHours(1)))
+        progress.save(now, ledger, null)
+
+        // Cancellation and failed authentication do not save a new deadline.
+        val unchanged = progress.restore(now)
+        assertNull(unchanged.overrideUntil)
+        assertEquals(setOf(BlockReason.DAILY_LIMIT, BlockReason.QUIET_HOURS),
+            ViewingRules.decision(now, policy, state(override = unchanged.overrideUntil), unchanged.ledger.total(LocalDate.of(2026, 12, 19))).reasons)
+
+        val until = ViewingRules.overrideUntil(now, Duration.ofMinutes(30), zone)
+        progress.save(now, unchanged.ledger, until)
+        val granted = progress.restore(now)
+        assertTrue(ViewingRules.decision(now, policy, state(override = granted.overrideUntil), granted.ledger.total(LocalDate.of(2026, 12, 19))).reasons.isEmpty())
+        assertEquals(setOf(BlockReason.QUIET_HOURS), ViewingRules.decision(
+            until, policy, state(override = progress.restore(until).overrideUntil), granted.ledger.total(LocalDate.of(2026, 12, 20)),
+        ).reasons)
+    }
     @Test fun ledgerCombinesAppsAndPreservesTotalsAfterRemovingAnApp() {
         val ledger = UsageLedger(zone)
         val start = Instant.parse("2026-12-19T06:00:00Z")
@@ -110,6 +132,82 @@ class ViewingRulesTest {
         observe(state("appB"), 25)
         observe(state().copy(dailyEligiblePackages = setOf("appB")), 3)
         assertEquals(Duration.ofHours(1), ledger.total(date))
+    }
+
+    @Test fun foregroundTrackerCountsTargetSwitchAndSkipsBlockedInterval() {
+        val ledger = UsageLedger(zone)
+        val tracker = ForegroundUsageTracker(setOf("appA", "appB"), ledger)
+        val start = Instant.parse("2026-12-19T06:00:00Z")
+        tracker.transition("appA", start, start.plusSeconds(600))
+        tracker.blocked = true
+        tracker.transition("appB", start.plusSeconds(600), start.plusSeconds(1200))
+        assertEquals(Duration.ofMinutes(10), ledger.total(start.atZone(zone).toLocalDate()))
+    }
+
+    @Test fun blockOverlayIsShownOnceUpdatedAndDismissedWhenAllowedOrServiceStops() {
+        val overlay = BlockOverlayState()
+        assertEquals(BlockOverlayAction.SHOW, overlay.update(true))
+        assertEquals(BlockOverlayAction.UPDATE, overlay.update(true))
+        assertEquals(BlockOverlayAction.DISMISS, overlay.update(false))
+        assertEquals(BlockOverlayAction.NONE, overlay.update(false))
+        assertEquals(BlockOverlayAction.SHOW, overlay.update(true))
+        assertEquals(BlockOverlayAction.DISMISS, overlay.stop())
+    }
+
+    @Test fun screenOffClosesForegroundIntervalAndDarkTimeIsNotAdded() {
+        val ledger = UsageLedger(zone)
+        val tracker = ForegroundUsageTracker(setOf("appA"), ledger)
+        val start = Instant.parse("2026-12-19T06:00:00Z")
+        val off = start.plusSeconds(300)
+        tracker.transition("appA", start, off)
+        assertEquals(Duration.ofMinutes(5), ledger.total(start.atZone(zone).toLocalDate()))
+    }
+
+    @Test fun timerReevaluatesQuietBoundariesAndOverrideExpiryWithoutForegroundSwitch() {
+        val ledger = UsageLedger(zone)
+        val tracker = ForegroundUsageTracker(setOf("youtube"), ledger)
+        val day = LocalDate.of(2026, 12, 19)
+        val evening = Instant.parse("2026-12-19T11:59:59Z") // 20:59:59 JST
+        val state = state()
+        assertTrue(tracker.reevaluate("youtube", evening, evening, policy, state).reasons.isEmpty())
+        assertEquals(setOf(BlockReason.QUIET_HOURS), tracker.reevaluate(
+            "youtube", evening, evening.plusSeconds(1), policy, state,
+        ).reasons)
+        assertEquals(Duration.ofSeconds(1), ledger.total(day))
+        val morning = Instant.parse("2026-12-19T22:00:00Z") // 07:00 JST
+        assertTrue(tracker.reevaluate("youtube", evening.plusSeconds(1), morning, policy, state).reasons.isEmpty())
+
+        val expiryTracker = ForegroundUsageTracker(setOf("youtube"), ledger)
+        val until = Instant.parse("2026-12-19T15:00:00Z") // midnight JST
+        assertTrue(expiryTracker.reevaluate(
+            "youtube", until.minusSeconds(1), until.minusSeconds(1), policy, state.copy(overrideUntil = until),
+        ).reasons.isEmpty())
+        assertEquals(setOf(BlockReason.QUIET_HOURS), expiryTracker.reevaluate(
+            "youtube", until.minusSeconds(1), until, policy, state.copy(overrideUntil = until),
+        ).reasons)
+    }
+
+    @Test fun timerReevaluatesDailyLimitAndMidnightWithoutForegroundSwitch() {
+        val ledger = UsageLedger(zone, mapOf(LocalDate.of(2026, 12, 19) to Duration.ofMinutes(59).plusSeconds(59)))
+        val tracker = ForegroundUsageTracker(setOf("youtube"), ledger)
+        val state = state()
+        val lastSecond = Instant.parse("2026-12-19T02:59:59Z") // 11:59:59 JST
+        assertEquals(setOf(BlockReason.DAILY_LIMIT), tracker.reevaluate(
+            "youtube", lastSecond, lastSecond.plusSeconds(1), policy, state,
+        ).reasons)
+        val midnight = Instant.parse("2026-12-19T15:00:00Z")
+        assertEquals(setOf(BlockReason.QUIET_HOURS), tracker.reevaluate(
+            "youtube", midnight, midnight.plusSeconds(1), policy, state,
+        ).reasons)
+        assertEquals(Duration.ofHours(1), ledger.total(LocalDate.of(2026, 12, 19)))
+        assertEquals(Duration.ZERO, ledger.total(LocalDate.of(2026, 12, 20)))
+    }
+
+    @Test fun resumeEventMustBeNewerThanScreenOff() {
+        val off = Instant.parse("2026-12-19T06:00:00Z")
+        assertFalse(isResumeEventAfterScreenOff(off, off.minusSeconds(1)))
+        assertFalse(isResumeEventAfterScreenOff(off, off))
+        assertTrue(isResumeEventAfterScreenOff(off, off.plusNanos(1)))
     }
 
     @Test fun atMidnightOnlyTheQuietReasonRemains() {

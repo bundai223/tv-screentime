@@ -28,20 +28,28 @@ import jp.bundai223.tvscreentime.core.TargetAppSelection
 import jp.bundai223.tvscreentime.core.AccessibilityMonitorStatus
 import jp.bundai223.tvscreentime.core.ViewingProgressStore
 import jp.bundai223.tvscreentime.core.ViewingRules
+import jp.bundai223.tvscreentime.core.HomeUsageSummary
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 
 class MainActivity : Activity() {
+    companion object {
+        const val EXTRA_TEMPORARY_OVERRIDE = "jp.bundai223.tvscreentime.TEMPORARY_OVERRIDE"
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var returningFromAccessibilitySettings = false
+    private var usageSummary: TextView? = null
 
     override fun onResume() {
         super.onResume()
         if (returningFromAccessibilitySettings) {
             returningFromAccessibilitySettings = false
             recreate()
+            return
         }
+        usageSummary?.let { renderUsageSummary(it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,8 +73,29 @@ class MainActivity : Activity() {
             setPadding(48, 32, 48, 32)
         }
         root.addView(TextView(this).apply {
-            text = "初回セットアップ"
+            text = "スクリーンタイム"
             textSize = 30f
+        })
+        root.addView(TextView(this).apply {
+            text = "今日の使用状況"
+            textSize = 24f
+            setPadding(0, 18, 0, 4)
+        })
+        usageSummary = TextView(this).apply { textSize = 20f }
+        root.addView(usageSummary)
+        renderUsageSummary(usageSummary!!)
+        root.addView(TextView(this).apply {
+            text = if (ownMonitoringServiceEnabled()) "アクセシビリティ設定を開く" else "監視を再開する（アクセシビリティ設定）"
+            textSize = 20f
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setPadding(16, 14, 16, 14)
+            setOnClickListener { openAccessibilitySettings() }
+        })
+        root.addView(TextView(this).apply {
+            text = "セットアップと設定"
+            textSize = 24f
+            setPadding(0, 18, 0, 4)
         })
         val limiter = PasscodeAttemptLimiter(store)
         fun displayRecoveryCode(code: String) {
@@ -264,10 +293,7 @@ class MainActivity : Activity() {
                         }
                         SetupRequirement.TARGET_APPS -> showAppSelector(store, credential, limiter)
                         SetupRequirement.VIEWING_SCHEDULE -> dailyLimit.requestFocus()
-                        SetupRequirement.ACCESSIBILITY -> runCatching {
-                            returningFromAccessibilitySettings = true
-                            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        }
+                        SetupRequirement.ACCESSIBILITY -> openAccessibilitySettings()
                     }
                 }
             })
@@ -306,6 +332,56 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         dailyLimit.requestFocus()
         recoveryCode.pendingCode()?.let(::displayRecoveryCode)
+        if (intent.hasExtra(EXTRA_TEMPORARY_OVERRIDE)) {
+            intent.removeExtra(EXTRA_TEMPORARY_OVERRIDE)
+            openTemporaryOverride()
+        }
+    }
+
+    private fun renderUsageSummary(view: TextView) {
+        val store = AndroidKeyValueStore(this)
+        val now = Instant.now()
+        val zone = ZoneId.systemDefault()
+        val restored = ViewingProgressStore(store, zone).restore(now)
+        val used = restored.ledger.total(now.atZone(zone).toLocalDate())
+        val limit = Duration.ofMinutes(store.get("policy.dailyLimitMinutes")?.toLongOrNull()?.coerceIn(1, 1440) ?: 60)
+        val monitoringEnabled = ownMonitoringServiceEnabled()
+        val setup = SetupState(
+            credentialsReady = PasscodeCredential(store).isSet() && RecoveryCodeCredential(store).isIssued(),
+            targetAppsReady = TargetAppSelection.hasInstalledTarget(
+                store.get("policy.targetApps").orEmpty().split(',').filter(String::isNotBlank),
+                selectableApps().map { it.first }, packageName,
+            ),
+            scheduleConfirmed = store.get("setup.scheduleConfirmed") == "true",
+            accessibilityEnabled = monitoringEnabled,
+        )
+        val summary = HomeUsageSummary(used, limit, monitoringEnabled, LimitActivation(store).isEffective(setup))
+        fun minutes(duration: Duration) = "${duration.toMinutes()}分"
+        view.text = buildString {
+            append("使用時間 ${minutes(summary.used)}\n日次上限 ${minutes(summary.limit)}\n残り ${minutes(summary.remaining)}\n${summary.restrictionStatus}")
+            summary.recoveryGuidance?.let { append("\n$it") }
+        }
+    }
+
+    private fun openAccessibilitySettings() {
+        runCatching {
+            returningFromAccessibilitySettings = true
+            startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }.onFailure { returningFromAccessibilitySettings = false }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra(EXTRA_TEMPORARY_OVERRIDE)) {
+            intent.removeExtra(EXTRA_TEMPORARY_OVERRIDE)
+            openTemporaryOverride()
+        }
+    }
+
+    private fun openTemporaryOverride() {
+        val store = AndroidKeyValueStore(this)
+        showTemporaryOverride(store, PasscodeCredential(store), PasscodeAttemptLimiter(store)) { finish() }
     }
 
     private fun passcodeInput(label: String) = EditText(this).apply {
@@ -500,6 +576,7 @@ class MainActivity : Activity() {
             .create()
         dialog.setOnShowListener {
             val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { dialog.cancel() }
             val message = dialog.findViewById<TextView>(android.R.id.message)
             val tick = object : Runnable {
                 override fun run() {
@@ -549,15 +626,16 @@ class MainActivity : Activity() {
         store: AndroidKeyValueStore,
         credential: PasscodeCredential,
         limiter: PasscodeAttemptLimiter,
+        onFinished: () -> Unit = {},
     ) {
-        authenticate(credential, limiter) {
+        authenticate(credential, limiter, onCancelled = onFinished) {
             val choices = listOf(
                 "15分" to Duration.ofMinutes(15),
                 "30分" to Duration.ofMinutes(30),
                 "1時間" to Duration.ofHours(1),
                 "その日は無制限" to null,
             )
-            AlertDialog.Builder(this)
+            val dialog = AlertDialog.Builder(this)
                 .setTitle("一時解除の時間")
                 .setItems(choices.map { it.first }.toTypedArray()) { _, which ->
                     val now = Instant.now()
@@ -566,9 +644,15 @@ class MainActivity : Activity() {
                     val until = ViewingRules.overrideUntil(now, choices[which].second, zone)
                     ViewingProgressStore(store, zone).save(now, progress.ledger, until)
                     Toast.makeText(this, "${choices[which].first}解除しました", Toast.LENGTH_SHORT).show()
+                    onFinished()
                 }
                 .setNegativeButton("キャンセル", null)
-                .show()
+                .create()
+            dialog.setOnCancelListener { onFinished() }
+            dialog.setOnShowListener {
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { dialog.cancel() }
+            }
+            dialog.show()
         }
     }
 

@@ -27,6 +27,22 @@ data class ViewingState(
 data class RuleDecision(val reasons: Set<BlockReason>, val releaseAt: Instant?)
 enum class BlockReason { DAILY_LIMIT, QUIET_HOURS }
 
+enum class BlockOverlayAction { SHOW, UPDATE, DISMISS, NONE }
+
+/** Tracks overlay visibility so repeated rule ticks update one window instead of adding duplicates. */
+class BlockOverlayState {
+    private var visible = false
+
+    fun update(blocked: Boolean): BlockOverlayAction = when {
+        blocked && visible -> BlockOverlayAction.UPDATE
+        blocked -> { visible = true; BlockOverlayAction.SHOW }
+        visible -> { visible = false; BlockOverlayAction.DISMISS }
+        else -> BlockOverlayAction.NONE
+    }
+
+    fun stop(): BlockOverlayAction = update(false)
+}
+
 object ViewingRules {
     /** Computes a temporary override deadline from the choice time in the policy's local zone. */
     fun overrideUntil(now: Instant, duration: Duration?, zone: ZoneId): Instant =
@@ -109,6 +125,30 @@ class UsageLedger(private val zone: ZoneId, initial: Map<LocalDate, Duration> = 
     }
     fun snapshot(): Map<LocalDate, Duration> = totals.toMap()
 }
+
+/** Adds only completed foreground intervals accepted by the existing viewing rules. */
+class ForegroundUsageTracker(
+    private val targets: Set<String>,
+    private val ledger: UsageLedger,
+) {
+    var blocked: Boolean = false
+
+    fun transition(previous: String?, from: Instant, to: Instant) {
+        if (ViewingRules.shouldCount(ViewingState(previous, targets, screenOn = true, blocked = blocked, limitsEnabled = true))) {
+            ledger.add(from, to)
+        }
+    }
+
+    fun reevaluate(previous: String?, from: Instant, now: Instant, policy: ViewingPolicy, state: ViewingState): RuleDecision {
+        transition(previous, from, now)
+        val date = now.atZone(policy.zone).toLocalDate()
+        val decision = ViewingRules.decision(now, policy, state, ledger.total(date))
+        blocked = decision.reasons.isNotEmpty()
+        return decision
+    }
+}
+
+fun isResumeEventAfterScreenOff(screenOffAt: Instant, eventAt: Instant): Boolean = eventAt.isAfter(screenOffAt)
 
 /** Persists daily totals and the absolute override deadline; downtime is never added on restore. */
 class ViewingProgressStore(private val store: KeyValueStore, private val zone: ZoneId) {

@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">TV Screen Time</string>
+    <string name="accessibility_service_name">前面アプリの検知</string>
 </resources>
